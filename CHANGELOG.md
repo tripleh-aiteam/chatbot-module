@@ -24,6 +24,50 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [1.1.0] — 2026-05-08
+
+### Streaming + multi-agent routing + protocol adapters
+
+Backwards-compatible. v1.0 configs continue to work unchanged — every new field
+is optional. The chatbot only switches to the new code paths when you opt in
+via `config.streaming` and/or `config.subAgents`.
+
+**Streaming SSE (token-by-token rendering)**
+- New `askStreaming()` engine function, exported from the package root
+- Three wire protocols out of the box (`config.streaming.protocol`):
+  - `"openai-stream"` (default) — OpenAI-compatible chat completions SSE.
+    Reads `data: {"choices":[{"delta":{"content":"..."}}]}` lines.
+    Stream ends with `data: [DONE]`.
+  - `"sse"` — generic Server-Sent Events. Each `data:` line's payload is
+    appended to the running reply as raw text.
+  - `"json"` — fully custom. Caller supplies `streaming.tokenExtractor` to
+    parse each line. Use for any non-standard wire format.
+- Optional `streaming.bodyBuilder` for backends that expect a different request
+  shape (OpenAI chat completions, OpenClaw Gateway, etc.)
+- `<ChatbotOverlay>` automatically uses streaming when `config.streaming` is
+  set; falls back to `ask()` otherwise. No prop changes required.
+- Stream is abortable via `AbortSignal` for "Stop generating" UI.
+
+**Multi-agent routing (orchestrator-style platforms)**
+- New `SubAgent` type — declares one of N domain agents your orchestrator
+  can route to (e.g. portfolio-orchestrator → lease, legal, equity, etc.)
+- New `AgentConfig.subAgents?: SubAgent[]` registry, sent inline with every
+  TALK request so the backend classifier has full context to route.
+- New `AgentConfig.subAgentRouting?: "passthrough" | "auto" | "explicit"`
+  - `"passthrough"` (default) — single backend, no routing
+  - `"auto"` — backend LLM picks the sub-agent
+  - `"explicit"` — caller sets `targetAgentId` per request (UI selector lands in v1.2)
+- New `TalkRequest.targetAgentId?: string` — pre-resolved sub-agent target.
+
+**New exports**
+- `askStreaming` (engine function)
+- `StreamProtocol`, `StreamingConfig`, `StreamingTalkCallbacks` (types)
+- `SubAgent`, `SubAgentRouting` (types)
+
+**No breaking changes.** `MODULE_VERSION = "1.1.0"`. Stable API contract unchanged.
+
+---
+
 ## [1.0.0] — 2026-05-08
 
 ### First stable release — all 5 pillars complete

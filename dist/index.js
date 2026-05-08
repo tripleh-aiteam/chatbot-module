@@ -16,8 +16,8 @@
  * Module version — semver. See CHANGELOG.md for the stable API contract.
  * Compare against `GET /chatbot/version` from the backend to verify compat.
  */
-export const MODULE_VERSION = "1.0.0";
+export const MODULE_VERSION = "1.1.0";
 export const COMPATIBLE_BACKEND_VERSIONS = ["1.x"];
-export { ask, transcribe, detectLanguage, pick } from "./engine";
+export { ask, askStreaming, transcribe, detectLanguage, pick } from "./engine";
 // React component lives in ./components — re-exported here as the main entry.
 export { ChatbotOverlay } from "./components/ChatbotOverlay";

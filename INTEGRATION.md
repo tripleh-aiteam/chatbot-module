@@ -129,6 +129,74 @@ Out of scope for v1.0. Tracked on the [v1.3 roadmap](./README.md#roadmap) (Slack
 
 ---
 
+## v1.1+ — Streaming + multi-agent backends (OpenClaw / OpenAI / orchestrator)
+
+When the host has its own production backend with **streaming SSE** and/or
+**multi-agent routing** (e.g. Asset Agent's OpenClaw → 16 domain agents),
+configure the module to fit that backend instead of running its own.
+
+### Example — OpenClaw Gateway (Asset Agent pattern)
+
+```ts
+export const assetConfig: AgentConfig = {
+  agentId: "asset",
+  apiBase: "/api",
+  identity: { /* ... */ },
+  intents: [/* ... */],
+  knowledge: [/* ... */],
+
+  // Streaming via the existing /api/chat route — protocol matches OpenAI SSE
+  streaming: {
+    protocol: "openai-stream",
+    endpoint: "/api/chat",
+    // Reshape module's TalkRequest into the existing route's expected body
+    bodyBuilder: (req) => ({
+      agentId: req.targetAgentId || "portfolio-orchestrator",
+      messages: [
+        ...(req.history || []).map(t => ({ role: t.role, content: t.text })),
+        { role: "user", content: req.query },
+      ],
+      forceOpenClaw: false,  // route through lightweight backend by default
+    }),
+  },
+
+  // 16 domain agents declared — backend classifier picks the right one
+  subAgents: [
+    { id: "portfolio-orchestrator", name: "Portfolio", description: "Overall asset overview" },
+    { id: "lease-agent",            name: "Lease",     description: "Rent + tenants" },
+    { id: "legal-agent",            name: "Legal",     description: "Contracts + compliance" },
+    { id: "equity-investment-agent", name: "Equity",   description: "Stocks + funds" },
+    // ... 12 more
+  ],
+  subAgentRouting: "auto",
+
+  // Forward auth bearer to the backend, just like the old hook did
+  authHeaders: () => {
+    const token = getAuthToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  },
+};
+```
+
+### What this preserves vs. v1.0 single-shot
+
+| v1.0 single-shot | v1.1 streaming + routing |
+|---|---|
+| Wait for full reply, then render | Tokens appear word-by-word |
+| One backend per agent | N backends per agent (orchestrator pattern) |
+| Module owns wire format | Bring your own (`bodyBuilder`, `tokenExtractor`) |
+| Auth via `config.authHeaders` | Same — unchanged |
+
+### When `bodyBuilder` is required
+
+The module sends `{query, language, agentId, intents, history, currentPath, privacy, subAgents, ...}` by default. Use `bodyBuilder` when your backend expects a different shape — e.g. OpenAI chat completions wants `{model, messages, stream:true}`.
+
+### When `tokenExtractor` is required
+
+Only when `protocol: "json"` — for fully custom wire formats. The two built-in protocols (`"openai-stream"`, `"sse"`) parse common formats automatically.
+
+---
+
 ## Privacy / HIPAA hosts
 
 Set `config.privacy.disableSelfImprove = true` and provide regex `redactPatterns`. The module ships these inline with every backend request, so no shared infra is needed.
@@ -160,4 +228,5 @@ privacy: {
 ## Version policy
 
 - v1.x — backward-compatible additions only.
+- v1.1 added `streaming`, `subAgents`, `subAgentRouting` (all optional). v1.0 configs work unchanged.
 - The package exports `MODULE_VERSION`. Backend exposes `GET /chatbot/version`. Compare on mount and warn on MAJOR mismatch. See [`CHANGELOG.md`](./CHANGELOG.md) for the stable API contract.

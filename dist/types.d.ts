@@ -239,6 +239,103 @@ export interface PrivacyConfig {
     disableSelfImprove?: boolean;
 }
 /**
+ * @experimental — added in v1.1.0
+ * Wire format for streaming responses. Pick the one your backend speaks.
+ *
+ *  - "openai-stream": OpenAI-compatible chat completions SSE.
+ *      Lines: `data: {"choices":[{"delta":{"content":"..."}}]}`
+ *      End:   `data: [DONE]`
+ *      Most LLM gateways (OpenAI, OpenClaw, vLLM) speak this natively.
+ *
+ *  - "sse": generic Server-Sent Events. Module reads `data:` lines as text.
+ *      Each event's payload is appended to the running reply.
+ *      Use when your backend emits plain text deltas without JSON wrapping.
+ *
+ *  - "json": custom protocol. Supply your own `tokenExtractor` to parse
+ *      each line. Use for any non-standard wire format.
+ */
+export type StreamProtocol = "openai-stream" | "sse" | "json";
+/**
+ * @experimental — added in v1.1.0
+ * Callbacks that fire as a streaming reply arrives.
+ */
+export interface StreamingTalkCallbacks {
+    /** Fires for each token / delta. Append to the current assistant turn. */
+    onToken: (delta: string) => void;
+    /** Fires once the stream identifies an intent (optional, protocol-dependent). */
+    onIntent?: (intent: string) => void;
+    /** Fires when the stream ends. `final` carries any post-stream metadata
+     *  (action, source, language, etc.) — text reply is what `onToken` already streamed. */
+    onComplete: (final: TalkResponse) => void;
+    /** Fires on network error or aborted stream. */
+    onError: (err: Error) => void;
+}
+/**
+ * @experimental — added in v1.1.0
+ * Streaming wire-protocol configuration. When set on AgentConfig, the
+ * chatbot prefers `askStreaming()` over the single-shot `ask()`.
+ */
+export interface StreamingConfig {
+    /** Wire format. Default "openai-stream". */
+    protocol: StreamProtocol;
+    /** Override URL — defaults to `${apiBase}/chatbot/talk/stream`. */
+    endpoint?: string;
+    /**
+     * Optional custom request body builder. Use when the backend's request
+     * shape differs from the default (e.g. OpenAI chat completions wants
+     * `{model, messages, stream:true}` instead of `{query, intents, ...}`).
+     *
+     * Receives the standard TalkRequest (with extras like agentId, subAgents,
+     * privacy). Return whatever JSON your backend expects.
+     */
+    bodyBuilder?: (req: TalkRequest) => unknown;
+    /**
+     * Optional custom token extractor. Receives one line of the SSE stream
+     * (already stripped of `data: ` prefix) and returns:
+     *   - `delta`: text to append to the running reply
+     *   - `intent`: identified intent (optional)
+     *   - `done`: true when stream is complete
+     *
+     * Required when `protocol === "json"`. Ignored for the other protocols.
+     */
+    tokenExtractor?: (line: string) => {
+        delta?: string;
+        intent?: string;
+        done?: boolean;
+    };
+}
+/**
+ * @experimental — added in v1.1.0
+ * One sub-agent in an orchestrator-style multi-agent platform.
+ *
+ * Use this when your "main" agent is itself an orchestrator that dispatches
+ * to N domain agents (Asset Agent → portfolio / lease / legal / equity / ...).
+ * The chatbot will include the registry in every TALK request so the backend
+ * (or its LLM classifier) can pick the right sub-agent for the user's query.
+ */
+export interface SubAgent {
+    /** Stable id, e.g. "lease-agent", "portfolio-orchestrator" */
+    id: string;
+    /** Human display name */
+    name: string;
+    /** What this sub-agent specializes in — used by the classifier to route */
+    description: string;
+    /** Optional keywords that strongly route to this sub-agent (fast-path) */
+    routingHints?: string[];
+}
+/**
+ * @experimental — added in v1.1.0
+ * How the module picks `targetAgentId` for each TALK request.
+ *
+ *  - "passthrough" (default): no routing. All queries go to the default backend.
+ *      Use when there is one orchestrator that dispatches internally.
+ *  - "auto": LLM classifier on the backend picks the sub-agent. Module sends
+ *      the registry inline so the backend has full context.
+ *  - "explicit": user picks the sub-agent via a UI selector. (UI for this
+ *      lands in v1.2 — for v1.1 this behaves like "auto".)
+ */
+export type SubAgentRouting = "passthrough" | "auto" | "explicit";
+/**
  * Top-level config — what each agent provides to <ChatbotOverlay>.
  */
 export interface AgentConfig {
@@ -262,6 +359,24 @@ export interface AgentConfig {
     authHeaders?: () => Record<string, string>;
     /** Privacy / redaction controls — default: log everything plain-text */
     privacy?: PrivacyConfig;
+    /**
+     * @experimental — added in v1.1.0
+     * Streaming configuration. When set, the chatbot uses `askStreaming()`
+     * (token-by-token rendering) instead of the single-shot `ask()`. Falls
+     * back to single-shot if streaming is unset or the network fails.
+     */
+    streaming?: StreamingConfig;
+    /**
+     * @experimental — added in v1.1.0
+     * Sub-agent registry for orchestrator-style platforms. If empty/unset,
+     * the chatbot operates as a single-agent (default v1.0 behavior).
+     */
+    subAgents?: SubAgent[];
+    /**
+     * @experimental — added in v1.1.0
+     * How the module routes queries across `subAgents`. Default "passthrough".
+     */
+    subAgentRouting?: SubAgentRouting;
 }
 export interface ConversationTurn {
     role: "user" | "assistant";
@@ -278,6 +393,24 @@ export interface TalkRequest {
     history?: ConversationTurn[];
     /** Current page path the user is viewing — extra context for the LLM */
     currentPath?: string;
+    /**
+     * @experimental — added in v1.1.0
+     * Sub-agent registry, sent inline so backend classifier can route. Mirrors
+     * AgentConfig.subAgents — module forwards it on each request.
+     */
+    subAgents?: SubAgent[];
+    /**
+     * @experimental — added in v1.1.0
+     * Routing strategy hint for the backend. Mirrors AgentConfig.subAgentRouting.
+     */
+    subAgentRouting?: SubAgentRouting;
+    /**
+     * @experimental — added in v1.1.0
+     * Pre-resolved sub-agent id. Set when routing is "explicit" (user picked)
+     * or when the chatbot has already classified the target. Backend should
+     * dispatch directly without re-classifying.
+     */
+    targetAgentId?: string;
 }
 export interface TalkResponse {
     /** Spoken / displayed reply (TTS-friendly, no markdown) */

@@ -1,6 +1,6 @@
 # @triple-h/chatbot
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)]()
 [![License](https://img.shields.io/badge/license-Internal-lightgrey.svg)]()
 [![React](https://img.shields.io/badge/react-18%20%7C%2019-61dafb.svg)]()
 
@@ -24,6 +24,28 @@ That's it.
 | 👁 **PERCEPTION** | Voice (MediaRecorder + Whisper/Gemini), text, image (Gemini Vision), PDF / Excel / CSV / DOCX upload, camera capture, paste/drag-drop, sensor passthrough. |
 | 📢 **PROACTIVE** | WebSocket-pushed notifications spoken unprompted; per-agent filtering; first-load briefings; programmatic `window.__chatbotPush()`. |
 | 🔁 **SELF-IMPROVE** | Auto-vocabulary expansion, correction learning, auto-FAQ caching, length-preference detection, topic affinity, performance dashboard, skill-gap discovery. |
+
+## v1.1.0 — Streaming + multi-agent routing
+
+Two infrastructure additions that turn the module from "drop-in chatbot" into a real platform that fits production multi-agent backends (OpenClaw, OpenAI, vLLM, custom orchestrators).
+
+```ts
+const config: AgentConfig = {
+  // ... existing v1.0 fields
+  streaming: {
+    protocol: "openai-stream",     // or "sse" or "json"
+    endpoint: "/api/chat",          // override default URL
+    // bodyBuilder, tokenExtractor — optional, for custom backends
+  },
+  subAgents: [
+    { id: "lease-agent", name: "Lease", description: "Rent + tenants" },
+    { id: "legal-agent", name: "Legal", description: "Contracts + compliance" },
+  ],
+  subAgentRouting: "auto",
+};
+```
+
+The chatbot streams responses token-by-token (matches modern UX) and dispatches across N domain backends (orchestrator pattern). v1.0 configs continue to work unchanged — both fields are opt-in.
 
 See [`CHANGELOG.md`](./CHANGELOG.md) for the full stable API contract.
 

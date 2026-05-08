@@ -17,7 +17,7 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  * code lives here.
  */
 import { useEffect, useRef, useState } from "react";
-import { ask, transcribe, detectLanguage, pick } from "../engine";
+import { ask, askStreaming, transcribe, detectLanguage, pick } from "../engine";
 export function ChatbotOverlay({ config, speakReplies = true, onAction, commands, className }) {
     const [open, setOpen] = useState(true);
     const [minimized, setMinimized] = useState(false);
@@ -304,63 +304,134 @@ export function ChatbotOverlay({ config, speakReplies = true, onAction, commands
             const currentPath = typeof window !== "undefined"
                 ? window.location.pathname + window.location.hash
                 : undefined;
-            const resp = await ask(config, fullQuery || trimmed, lang, { history: recent, currentPath });
-            const replyLang = resp.language === "ko" ? "ko" : "en";
-            // If the response is a script awaiting confirmation, show a preview turn
-            // with a Run/Cancel UI. Don't auto-execute.
-            const needsScriptConfirm = resp.requiresConfirmation
-                && resp.action?.type === "script";
-            const pendingScript = needsScriptConfirm && resp.action?.type === "script"
-                ? { code: resp.action.code, explanation: resp.action.explanation }
-                : undefined;
-            // Non-script confirmation (broadcast, send_twin_message etc.) — backend
-            // sent requiresConfirmation=true with no action. Frontend asks the user
-            // to confirm; on Run, re-sends the original query with confirmed=true.
-            const needsActionConfirm = resp.requiresConfirmation && !needsScriptConfirm;
-            const pendingAction = needsActionConfirm
-                ? {
-                    query: trimmed,
-                    confirmText: resp.confirmText || "Confirm this action?",
-                    intentName: resp.intent,
+            // ---------------------------------------------------------------
+            // Shared post-response logic — runs once the full TalkResponse is
+            // available, whether from single-shot ask() or after askStreaming
+            // emits onComplete. `streamingTextAlreadyShown` skips re-setting
+            // the text when streaming has already populated it incrementally.
+            // ---------------------------------------------------------------
+            const finalizeResponse = (resp, streamingTextAlreadyShown) => {
+                const replyLang = resp.language === "ko" ? "ko" : "en";
+                const needsScriptConfirm = resp.requiresConfirmation
+                    && resp.action?.type === "script";
+                const pendingScript = needsScriptConfirm && resp.action?.type === "script"
+                    ? { code: resp.action.code, explanation: resp.action.explanation }
+                    : undefined;
+                const needsActionConfirm = resp.requiresConfirmation && !needsScriptConfirm;
+                const pendingAction = needsActionConfirm
+                    ? {
+                        query: trimmed,
+                        confirmText: resp.confirmText || "Confirm this action?",
+                        intentName: resp.intent,
+                    }
+                    : undefined;
+                if (streamingTextAlreadyShown) {
+                    // Streaming path — text is already in the last assistant turn.
+                    // Just attach metadata (intent / source / steps / pending*).
+                    setTurns(prev => {
+                        const updated = [...prev];
+                        const lastIdx = updated.length - 1;
+                        const last = updated[lastIdx];
+                        if (last?.who === "assistant") {
+                            updated[lastIdx] = {
+                                ...last,
+                                intent: resp.intent ?? last.intent,
+                                source: resp.source ?? last.source,
+                                ack: resp.ackReply || last.ack,
+                                steps: resp.steps && resp.steps.length > 0 ? resp.steps : last.steps,
+                                pendingScript,
+                                pendingAction,
+                            };
+                        }
+                        return updated;
+                    });
                 }
-                : undefined;
-            // Append the assistant's turn including ack (if any) and process steps
-            setTurns(prev => [
-                ...prev,
-                {
-                    who: "assistant",
-                    text: resp.reply,
-                    ts: Date.now(),
-                    intent: resp.intent,
-                    source: resp.source,
-                    ack: resp.ackReply || undefined,
-                    steps: resp.steps && resp.steps.length > 0 ? resp.steps : undefined,
-                    pendingScript,
-                    pendingAction,
-                },
-            ]);
-            // Two-phase voice: ack first, brief pause, then final reply
-            const runActionAfterSpeech = () => {
-                if (needsScriptConfirm || needsActionConfirm)
-                    return; // wait for user to click Run
-                if (resp.action)
-                    executeAction(resp.action);
+                else {
+                    // Single-shot path — append a fresh assistant turn with full text.
+                    setTurns(prev => [
+                        ...prev,
+                        {
+                            who: "assistant",
+                            text: resp.reply,
+                            ts: Date.now(),
+                            intent: resp.intent,
+                            source: resp.source,
+                            ack: resp.ackReply || undefined,
+                            steps: resp.steps && resp.steps.length > 0 ? resp.steps : undefined,
+                            pendingScript,
+                            pendingAction,
+                        },
+                    ]);
+                }
+                // Two-phase voice: ack first, brief pause, then final reply
+                const runActionAfterSpeech = () => {
+                    if (needsScriptConfirm || needsActionConfirm)
+                        return;
+                    if (resp.action)
+                        executeAction(resp.action);
+                };
+                const speakFinal = () => {
+                    speak(resp.reply, replyLang, runActionAfterSpeech);
+                };
+                if (speakReplies && resp.ackReply) {
+                    speak(resp.ackReply, replyLang, () => {
+                        setTimeout(speakFinal, resp.steps && resp.steps.length > 0 ? 1500 : 350);
+                    });
+                }
+                else if (speakReplies && resp.reply) {
+                    speakFinal();
+                }
+                else {
+                    runActionAfterSpeech();
+                    setState("idle");
+                }
             };
-            const speakFinal = () => {
-                speak(resp.reply, replyLang, runActionAfterSpeech);
-            };
-            if (speakReplies && resp.ackReply) {
-                speak(resp.ackReply, replyLang, () => {
-                    // Pause longer if the user will see steps animating
-                    setTimeout(speakFinal, resp.steps && resp.steps.length > 0 ? 1500 : 350);
-                });
-            }
-            else if (speakReplies && resp.reply) {
-                speakFinal();
+            // ---------------------------------------------------------------
+            // Branch: streaming if config.streaming is set, else single-shot.
+            // Both paths converge on finalizeResponse().
+            // ---------------------------------------------------------------
+            if (config.streaming) {
+                // Append an empty assistant turn upfront — onToken mutates it as
+                // deltas arrive so the user sees the reply growing word-by-word.
+                setTurns(prev => [
+                    ...prev,
+                    { who: "assistant", text: "", ts: Date.now() },
+                ]);
+                await askStreaming(config, fullQuery || trimmed, lang, {
+                    onToken: (delta) => {
+                        setTurns(prev => {
+                            const updated = [...prev];
+                            const lastIdx = updated.length - 1;
+                            const last = updated[lastIdx];
+                            if (last?.who === "assistant") {
+                                updated[lastIdx] = { ...last, text: last.text + delta };
+                            }
+                            return updated;
+                        });
+                    },
+                    onIntent: (intent) => {
+                        setTurns(prev => {
+                            const updated = [...prev];
+                            const lastIdx = updated.length - 1;
+                            const last = updated[lastIdx];
+                            if (last?.who === "assistant") {
+                                updated[lastIdx] = { ...last, intent };
+                            }
+                            return updated;
+                        });
+                    },
+                    onComplete: (final) => {
+                        finalizeResponse(final, /* streamingTextAlreadyShown */ true);
+                    },
+                    onError: (err) => {
+                        setError(`Streaming failed: ${err.message}`);
+                        setState("error");
+                    },
+                }, { history: recent, currentPath });
             }
             else {
-                runActionAfterSpeech();
-                setState("idle");
+                const resp = await ask(config, fullQuery || trimmed, lang, { history: recent, currentPath });
+                finalizeResponse(resp, /* streamingTextAlreadyShown */ false);
             }
         }
         catch (e) {

@@ -16,8 +16,8 @@
  * Module version — semver. See CHANGELOG.md for the stable API contract.
  * Compare against `GET /chatbot/version` from the backend to verify compat.
  */
-export declare const MODULE_VERSION = "1.0.0";
+export declare const MODULE_VERSION = "1.1.0";
 export declare const COMPATIBLE_BACKEND_VERSIONS: string[];
-export type { Lang, AgentConfig, AgentIntent, AgentIdentity, AgentTheme, KnowledgeSource, AgentKnowledgeBase, ActionDefinition, WorkflowStep, ProcessStep, ConversationTurn, TalkRequest, TalkResponse, PrivacyConfig, } from "./types";
-export { ask, transcribe, detectLanguage, pick } from "./engine";
+export type { Lang, AgentConfig, AgentIntent, AgentIdentity, AgentTheme, KnowledgeSource, AgentKnowledgeBase, ActionDefinition, WorkflowStep, ProcessStep, ConversationTurn, TalkRequest, TalkResponse, PrivacyConfig, StreamProtocol, StreamingConfig, StreamingTalkCallbacks, SubAgent, SubAgentRouting, } from "./types";
+export { ask, askStreaming, transcribe, detectLanguage, pick } from "./engine";
 export { ChatbotOverlay } from "./components/ChatbotOverlay";
