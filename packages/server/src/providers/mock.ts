@@ -1,0 +1,81 @@
+/**
+ * Deterministic mock provider: no network, no API key, same input -> same output.
+ * Used for local development, the showcase, and automated tests. Its replies say clearly that no model was called.
+ */
+import type { ChatProvider, ProviderChunk, ProviderInput } from "./types.js";
+
+export class MockProvider implements ChatProvider {
+  readonly kind = "mock";
+  readonly model = "mock-1";
+
+  constructor(private readonly delayMs = 15) {}
+
+  async *stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk> {
+    const reply = mockReply(input);
+    for (const piece of chunk(reply)) {
+      if (signal.aborted) return;
+      if (this.delayMs > 0) await sleep(this.delayMs, signal);
+      if (signal.aborted) return;
+      yield { type: "text", delta: piece };
+    }
+    for (const action of mockActions(input)) yield { type: "action", action };
+    yield { type: "usage", inputTokens: countWords(input.messages.map((m) => m.content).join(" ")), outputTokens: countWords(reply) };
+    yield { type: "finish", reason: "stop" };
+  }
+}
+
+export function mockReply(input: ProviderInput): string {
+  const ko = input.language === "ko";
+  const name = input.project.name;
+  const q = input.query.trim().replace(/\s+/g, " ").slice(0, 200);
+  const lines: string[] = [];
+  if (input.citations.length) {
+    lines.push(ko ? `${name} 지식에서 찾은 내용입니다:` : `Here is what I found in the ${name} knowledge base:`);
+    for (const c of input.citations.slice(0, 3)) {
+      lines.push(`- ${c.title}: ${firstSentence(c.snippet)} [${c.index}]`);
+    }
+  } else {
+    lines.push(ko ? `${name} 도우미의 모의 응답입니다. 질문: "${q}"` : `Mock reply from the ${name} assistant. You asked: "${q}"`);
+  }
+  if (/\blong\b|길게/i.test(q)) {
+    // a predictable long answer, useful for trying Stop and scrolling
+    for (let i = 1; i <= 8; i++) lines.push(ko ? `${i}. 긴 답변을 시험하기 위한 고정된 문장입니다.` : `${i}. This is a fixed sentence that makes the answer long enough to try Stop and scrolling.`);
+  }
+  lines.push(ko ? "(결정적 모의 공급자: 실제 모델을 호출하지 않았습니다.)" : "(Deterministic mock provider: no model was called.)");
+  return lines.join("\n");
+}
+
+function mockActions(input: ProviderInput): unknown[] {
+  const out: unknown[] = [];
+  const open = /\bopen\s+(\/[\w\-/]*)/i.exec(input.query);
+  if (open) out.push({ type: "navigate", to: open[1], label: `Open ${open[1]}` });
+  if (/\bhelp\b|도움/i.test(input.query) && input.project.suggestions?.length) {
+    out.push({ type: "suggest_replies", replies: input.project.suggestions.slice(0, 3) });
+  }
+  return out;
+}
+
+/** Split into word-sized pieces that keep whitespace, so the concatenation equals the original. */
+export function chunk(text: string): string[] {
+  return text.match(/\S+\s*|\s+/g) ?? [];
+}
+
+function firstSentence(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  const m = /^(.{20,200}?[.!?。])(\s|$)/.exec(t);
+  return m ? m[1] : t.slice(0, 160);
+}
+
+function countWords(text: string): number {
+  return (text.match(/\S+/g) ?? []).length;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(t);
+      resolve();
+    }, { once: true });
+  });
+}

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Universal embed demo (non-React host page)</title>
+  </head>
+  <body style="font-family:system-ui;margin:24px;background:#F7F8FA">
+    <h1>Universal embed demo</h1>
+    <p>This page has no React and no build step. It loads one script, the way a Jinja, Flask or plain HTML page would.</p>
+    <p><a href="/">Back to the showcase</a></p>
+    <div id="chat" style="height:480px;max-width:520px"></div>
+    <script>
+      // The API URL is passed by the showcase link (?api=...), so the demo works on whatever port the API got.
+      window.__API__ = new URLSearchParams(location.search).get("api") || "http://127.0.0.1:4311";
+    </script>
+    <script src="/embed/chatbot-embed.js"></script>
+    <script>
+      if (window.TripleHChatbot) {
+        window.TripleHChatbot.mount({ baseUrl: window.__API__, projectId: "meeting-agent", mode: "panel", target: "#chat", userId: "embed-demo-user" });
+      } else {
+        document.getElementById("chat").textContent = "The embed is not built yet. Run: npm run build -w @triple-h/chatbot";
+      }
+    </script>
+  </body>
+</html>

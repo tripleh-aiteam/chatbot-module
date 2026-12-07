@@ -24,6 +24,28 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.0.0] — 2026-12-07
+
+### Reusable, project-aware chatbot platform (breaking)
+
+- **Workspace:** an npm workspace with `packages/chatbot` (the browser package, still `@triple-h/chatbot`),
+  `packages/server` (the reference Fastify backend) and `apps/showcase` (a Vite demo). `dist/` is no longer committed.
+- **Protocol v2:** project-scoped REST and SSE routes, conversations, citations, attachments and safe actions. See
+  `docs/PROTOCOL.md`.
+- **New exports:**
+  - `@triple-h/chatbot/protocol` and `@triple-h/chatbot/client`, framework-independent;
+  - `@triple-h/chatbot/react` (`ChatPanel`, `ChatWidget`, `useChat`);
+  - `@triple-h/chatbot/embed.js`, a universal `<script>` embed inside a Shadow DOM.
+- **Reference server:**
+  - Providers: mock, Ollama, OpenAI-compatible, and HTTP adapters for existing backends (legacy-talk, json,
+    sse-text, openai-stream).
+  - Built-in RAG (pgvector + full-text, RRF) or the project's own search over HTTP.
+  - PostgreSQL persistence with migrations; local-disk attachments.
+  - Per-project origins, bearer auth and rate limits. Secrets are read from the environment on the server only.
+- **Breaking:** the `script` action and its in-browser execution were removed. See `MIGRATION.md`.
+- **Kept:** `ChatbotOverlay` and the 1.x types and clients. The reference server also answers `/chatbot/talk`,
+  `/chatbot/talk/stream` and `/chatbot/version`.
+
 ## [1.1.0] — 2026-05-08
 
 ### Streaming + multi-agent routing + protocol adapters

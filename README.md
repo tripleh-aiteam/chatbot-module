@@ -1,123 +1,93 @@
-# @triple-h/chatbot
+# @triple-h/chatbot — reusable, project-aware chatbot platform (2.0.0)
 
-[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)]()
-[![License](https://img.shields.io/badge/license-Internal-lightgrey.svg)]()
-[![React](https://img.shields.io/badge/react-18%20%7C%2019-61dafb.svg)]()
+One chat platform for every Triple H application (Digital Twin, Law Agent, LRT/HRT, Meeting Agent, VIP and others),
+so no project builds its own chatbot again. Each application is a **project** with its own model provider,
+knowledge source, prompt and allowed origins. Projects can also keep their existing backend: the reference server
+reaches it through HTTP adapters.
 
-Reusable voice + text chatbot module for multi-agent platforms. Drop it into any agent (VIP, Meeting, Asset, Smart Helmet, Health) and get a working assistant — voice, text, image, file upload, real-time alerts, and self-improvement — in three lines.
+| Part | Where | What it is |
+|---|---|---|
+| Client + protocol | `packages/chatbot` → `@triple-h/chatbot/client`, `/protocol` | Framework-independent headless client (browsers and Node 20+) and the v2 wire contract. No React, no server code. |
+| React UI | `@triple-h/chatbot/react` | `ChatPanel` (inline), `ChatWidget` (floating), `useChat` (hook). Self-styled; no Tailwind needed. |
+| Legacy 1.x UI | `@triple-h/chatbot` → `ChatbotOverlay`, `ask`, `askStreaming` | Kept for existing 1.x integrations. The generated-code `script` action is removed. |
+| Universal embed | `packages/chatbot/dist/embed/chatbot-embed.js` | One `<script>` for non-React pages (Jinja, Flask, plain HTML). React bundled inside, Shadow DOM. |
+| Reference backend | `packages/server` (`@triple-h/chatbot-server`) | Fastify API, PostgreSQL + pgvector, providers, RAG, local-disk attachments, migrations, fixtures. |
+| Showcase | `apps/showcase` | Vite app: chat panel, project switcher, headless demo, embed demo. |
+| Examples | `examples/` | Adapter configs for existing backends, a FastAPI sample, a headless Node script, an embed page. |
+
+Browser packages never contain server credentials or server-only dependencies. Server keys live only in the server's
+environment and are referenced from `projects.json` as `"env:NAME"`.
+
+## Quick start
+
+Needs Node 20.11+ and, for real persistence, Docker.
+
+```bash
+npm install
+
+# real persistence (PostgreSQL + pgvector in Docker, loopback only)
+cp .env.example .env          # no secrets inside; matches docker-compose.yml
+npm run db:up                 # start PostgreSQL 17 + pgvector on 127.0.0.1:5434
+npm run db:migrate            # apply SQL migrations
+npm run db:seed               # load FICTIONAL demo documents
+npm run dev                   # API + showcase
+```
+
+- Showcase: <http://127.0.0.1:4310>.
+- API: <http://127.0.0.1:4311>.
+
+If either port is taken, `npm run dev` picks the next free one and prints the real URLs. It never stops other
+processes.
+
+**No Docker?** Run `npm run dev` without a `.env` file and the API starts in **memory demo mode**:
+- the console, `GET /v1/health`, the showcase and every chat window say that nothing is saved;
+- fictional demo documents are loaded at start;
+- everything is lost when the API stops.
+
+All projects in `packages/server/projects.json` use the **deterministic mock provider**, so no API key or model is
+needed. To use a real model, see [INTEGRATION.md](INTEGRATION.md#3-choose-a-provider).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | API + showcase on loopback (4311 / 4310, or the next free ports) |
+| `npm run build` | Library (ESM + types), embed bundle, server, showcase |
+| `npm run typecheck` | `tsc --noEmit` in every workspace |
+| `npm test` | Unit and integration tests (Vitest). PostgreSQL tests run when `TEST_DATABASE_URL` is set |
+| `npm run test:e2e` | Playwright tests against a real API + showcase on 4320/4321 (`E2E_STORAGE=postgres` for the database) |
+| `npm run verify` | Runs, in order: typecheck, tests, build, e2e (memory), then PostgreSQL up/migrate/seed, database tests and e2e (postgres) |
+| `npm run db:up` / `db:down` | Start / stop the development database (`docker-compose.yml`) |
+| `npm run db:migrate` | Apply pending migrations (`packages/server/src/db/migrations/*.sql`) |
+| `npm run db:seed` | Load fictional demo documents (idempotent) |
+
+## Use it in a project
 
 ```tsx
-import { ChatbotOverlay } from "@triple-h/chatbot";
-import { agentConfig } from "./chatbot.config";
-
-<ChatbotOverlay config={agentConfig} />
+// React host
+import { ChatWidget } from "@triple-h/chatbot/react";
+<ChatWidget baseUrl="http://127.0.0.1:4311" projectId="digital-twin" userId={currentUser.id} />
 ```
 
-That's it.
-
-## The 5 pillars (all in v1.0)
-
-| Pillar | What it does |
-|---|---|
-| 🧠 **TALK** | Natural-language Q&A with LLM-driven intent matching, conversation memory, per-agent knowledge base. |
-| ⚡ **ACTION** | Navigation, triggers, multi-step workflows with variable passing, UI commands, LLM-generated JS scripts (with confirmation), per-target highlight. |
-| 👁 **PERCEPTION** | Voice (MediaRecorder + Whisper/Gemini), text, image (Gemini Vision), PDF / Excel / CSV / DOCX upload, camera capture, paste/drag-drop, sensor passthrough. |
-| 📢 **PROACTIVE** | WebSocket-pushed notifications spoken unprompted; per-agent filtering; first-load briefings; programmatic `window.__chatbotPush()`. |
-| 🔁 **SELF-IMPROVE** | Auto-vocabulary expansion, correction learning, auto-FAQ caching, length-preference detection, topic affinity, performance dashboard, skill-gap discovery. |
-
-## v1.1.0 — Streaming + multi-agent routing
-
-Two infrastructure additions that turn the module from "drop-in chatbot" into a real platform that fits production multi-agent backends (OpenClaw, OpenAI, vLLM, custom orchestrators).
+```html
+<!-- any page -->
+<script src="/static/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="meeting-agent" defer></script>
+```
 
 ```ts
-const config: AgentConfig = {
-  // ... existing v1.0 fields
-  streaming: {
-    protocol: "openai-stream",     // or "sse" or "json"
-    endpoint: "/api/chat",          // override default URL
-    // bodyBuilder, tokenExtractor — optional, for custom backends
-  },
-  subAgents: [
-    { id: "lease-agent", name: "Lease", description: "Rent + tenants" },
-    { id: "legal-agent", name: "Legal", description: "Contracts + compliance" },
-  ],
-  subAgentRouting: "auto",
-};
+// headless (custom UI, scripts, other frameworks)
+import { ChatClient } from "@triple-h/chatbot/client";
+const client = new ChatClient({ baseUrl, projectId: "law-agent", userId });
+await client.stream({ message: "Summarise the memo" }, { onToken: (d) => render(d) });
 ```
 
-The chatbot streams responses token-by-token (matches modern UX) and dispatches across N domain backends (orchestrator pattern). v1.0 configs continue to work unchanged — both fields are opt-in.
+## Documentation
 
-See [`CHANGELOG.md`](./CHANGELOG.md) for the full stable API contract.
-
-## Install
-
-### Local file dependency (during development)
-```json
-{
-  "dependencies": {
-    "@triple-h/chatbot": "file:../chatbot-module"
-  }
-}
-```
-
-### Git dependency (after this repo is hosted)
-```bash
-npm install git+https://github.com/tripleh-aiteam/chatbot-module.git#v1.0.0
-```
-
-### Build
-```bash
-npm install        # only needed once for typescript + @types/react
-npm run build      # tsc -p tsconfig.build.json → outputs dist/
-```
-
-## Each agent's responsibilities
-
-The module ships with **zero agent-specific code**. Each consuming agent provides:
-
-1. **Frontend config** (`chatbot.config.ts`) — `AgentConfig` object: identity, intents, knowledge base, theme, privacy.
-2. **Backend endpoints** (or use the shared orchestrator):
-   - `POST /chatbot/talk` — natural-language Q&A
-   - `POST /chatbot/transcribe` — voice → text
-   - `POST /chatbot/perceive` — image / PDF / Excel / etc → text
-   - `POST /chatbot/proactive/emit` — push events to all chatbots
-   - `GET /chatbot/health` — self-improve metrics
-   - Plus 4 more — see the v1.0 stable API contract
-
-## Privacy controls (HIPAA / financial / wearable)
-
-```ts
-{
-  privacy: {
-    logQueries: false,           // never persist user queries
-    logReplies: false,           // never persist replies
-    redactPatterns: [            // regex patterns scrubbed before persistence
-      "\\d{3}-\\d{2}-\\d{4}",   // SSN
-      "[\\w.+-]+@[\\w-]+\\.[\\w.-]+", // email
-    ],
-    dropAfterDays: 30,           // retention policy
-    disableSelfImprove: true,    // kill the entire learning pipeline
-  }
-}
-```
-
-## Compatibility
-
-- **React** 18 or 19
-- **Next.js** 14, 15, or 16 (when using Next 16 + Turbopack with `file:` deps on Windows, pin `next dev --webpack`)
-- **Tailwind** 3 or 4 (v4: add `@source` directive to scan the package's `src/`)
-
-## Module version vs backend version
-
-The package exports `MODULE_VERSION = "1.0.0"`. The backend exposes `GET /chatbot/version`. Compare on mount and warn on MAJOR mismatch.
-
-## Examples
-
-See `examples/` for a complete agent config (Asset Manager — real-estate portfolio).
-
-## Roadmap
-
-- v1.1 — multi-agent collaboration (chatbot consults other agents' chatbots)
-- v1.2 — long-term memory across sessions
-- v1.3 — Slack / Teams / Discord adapters
-- v2.0 — sensor SDK for Smart Helmet / Health (per-agent vitals integration)
+- [INTEGRATION.md](INTEGRATION.md): adding a project, providers, adapters to existing backends, React, embed, headless.
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): the v2 HTTP + SSE protocol.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): boundaries, data flow, storage, decisions.
+- [docs/SECURITY.md](docs/SECURITY.md): what the reference server does and does not protect.
+- [MIGRATION.md](MIGRATION.md): 1.x → 2.0.
+- [CHANGELOG.md](CHANGELOG.md).
+- [docs/IMPLEMENTATION_CHECKLIST.md](docs/IMPLEMENTATION_CHECKLIST.md): every requirement mapped to code and evidence.
+- [docs/LEGACY_1x_INTEGRATION.md](docs/LEGACY_1x_INTEGRATION.md): the 1.x guide.

@@ -1,0 +1,46 @@
+import type { Citation, Language } from "@triple-h/chatbot/protocol";
+import type { ProjectConfig } from "../projects.js";
+
+export interface PromptMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+export interface ProviderInput {
+  project: ProjectConfig;
+  conversationId: string;
+  userId: string;
+  /** The user's message as typed. */
+  query: string;
+  language: Language;
+  /** Full prompt: system prompt (with retrieved context) + recent history + the user message. */
+  messages: PromptMessage[];
+  /** Recent history only (without system prompt and current message), for adapters that build their own prompt. */
+  history: PromptMessage[];
+  citations: Citation[];
+  context?: Record<string, unknown>;
+}
+
+export type ProviderChunk =
+  | { type: "text"; delta: string }
+  /** An action proposed by the backend. It is sanitized (sanitizeAction) before it reaches a browser. */
+  | { type: "action"; action: unknown }
+  | { type: "usage"; inputTokens?: number; outputTokens?: number }
+  | { type: "finish"; reason: "stop" | "length" };
+
+export interface ChatProvider {
+  readonly kind: string;
+  readonly model?: string;
+  stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk>;
+}
+
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly retryable = false,
+  ) {
+    super(message);
+    this.name = "ProviderError";
+  }
+}

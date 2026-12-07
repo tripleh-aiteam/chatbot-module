@@ -1,0 +1,64 @@
+{
+  "_comment": [
+    "Example project entries that connect the reference server to EXISTING project backends.",
+    "Copy the entries you need into packages/server/projects.json (or point CHATBOT_PROJECTS_FILE at your own file).",
+    "URLs, paths and field names below are placeholders: check them against each project's real API before use.",
+    "Secrets are never written here: 'env:NAME' values are read from the server's environment at request time."
+  ],
+  "projects": [
+    {
+      "id": "digital-twin-local",
+      "name": "Digital Twin (local models)",
+      "allowedOrigins": ["http://127.0.0.1:5180"],
+      "provider": { "kind": "ollama", "model": "qwen3.5:latest" },
+      "rag": {
+        "kind": "http",
+        "url": "http://127.0.0.1:8700/api/rag/search",
+        "queryField": "query",
+        "topKField": "limit",
+        "resultsPath": "results",
+        "map": { "sourceId": "id", "title": "title", "snippet": "text", "score": "score" },
+        "headers": { "authorization": "env:DIGITAL_TWIN_SERVICE_TOKEN" }
+      },
+      "attachments": { "enabled": false }
+    },
+    {
+      "id": "law-agent-fastapi",
+      "name": "Law Agent (existing FastAPI backend)",
+      "allowedOrigins": ["http://127.0.0.1:3000"],
+      "provider": {
+        "kind": "http",
+        "url": "http://127.0.0.1:8000/assistant/answer",
+        "format": "json",
+        "replyPath": "answer",
+        "actionsPath": "actions",
+        "headers": { "x-api-key": "env:LAW_AGENT_API_KEY" },
+        "timeoutMs": 120000
+      },
+      "rag": { "kind": "none" }
+    },
+    {
+      "id": "vip",
+      "name": "VIP Agent (1.x /chatbot/talk backend)",
+      "allowedOrigins": ["http://127.0.0.1:3001"],
+      "provider": { "kind": "http", "url": "http://127.0.0.1:8001/chatbot/talk", "format": "legacy-talk" },
+      "rag": { "kind": "none" }
+    },
+    {
+      "id": "meeting-agent-gateway",
+      "name": "Meeting Agent (OpenAI-compatible gateway)",
+      "allowedOrigins": ["http://127.0.0.1:8100"],
+      "provider": { "kind": "openai-compatible", "baseUrl": "http://127.0.0.1:8080/v1", "model": "local-model", "apiKey": "env:MEETING_GATEWAY_KEY" },
+      "rag": { "kind": "builtin", "topK": 4, "embeddings": { "kind": "ollama", "model": "bge-m3" } },
+      "attachments": { "enabled": true }
+    },
+    {
+      "id": "server-to-server",
+      "name": "Any backend calling this API with a token",
+      "allowedOrigins": [],
+      "auth": { "kind": "bearer", "tokens": "env:CHATBOT_SERVICE_TOKENS" },
+      "provider": { "kind": "mock" },
+      "rag": { "kind": "builtin" }
+    }
+  ]
+}

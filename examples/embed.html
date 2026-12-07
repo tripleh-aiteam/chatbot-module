@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- Universal embed on any page (Jinja, Flask, Django, plain HTML). Serve chatbot-embed.js from your own static files:
+     copy packages/chatbot/dist/embed/chatbot-embed.js after `npm run build -w @triple-h/chatbot`.
+     Only public settings go in the page; the API checks the page's origin against the project's allowedOrigins. -->
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Embed example</title></head>
+  <body>
+    <h1>My existing page</h1>
+
+    <!-- Option A: floating widget, configured with data attributes -->
+    <script src="/static/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="meeting-agent" data-language="ko" defer></script>
+
+    <!-- Option B: a panel inside an element, configured from code
+    <div id="chat" style="height:520px"></div>
+    <script src="/static/chatbot-embed.js"></script>
+    <script>
+      TripleHChatbot.mount({
+        baseUrl: "http://127.0.0.1:4311",
+        projectId: "meeting-agent",
+        userId: "{{ current_user.id }}",
+        mode: "panel",
+        target: "#chat",
+        commands: { open_settings: () => location.assign("/settings") },
+      });
+    </script>
+    -->
+  </body>
+</html>

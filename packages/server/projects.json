@@ -1,0 +1,62 @@
+{
+  "projects": [
+    {
+      "id": "showcase",
+      "name": "Chatbot Showcase",
+      "description": "Demonstrates the platform with the deterministic mock provider.",
+      "greeting": { "en": "Hi! Ask me about the chatbot platform.", "ko": "안녕하세요! 챗봇 플랫폼에 대해 물어보세요." },
+      "suggestions": ["What persistence modes are there?", "How do answers cite sources?", "help"],
+      "allowedOrigins": ["http://127.0.0.1:4310", "http://localhost:4310"],
+      "provider": { "kind": "mock" },
+      "rag": { "kind": "builtin", "topK": 3 },
+      "attachments": { "enabled": true }
+    },
+    {
+      "id": "digital-twin",
+      "name": "Digital Twin",
+      "description": "Personal work twin (on-premise). Demo uses the mock provider and fictional notes.",
+      "greeting": { "en": "Hi, I'm the Digital Twin assistant.", "ko": "안녕하세요, 디지털 트윈 도우미입니다." },
+      "suggestions": ["When is the Orion prototype review?", "What happens to paused sources?"],
+      "systemPrompt": "You are the assistant inside {project}, an on-premise personal work twin. Never claim to have acted on the user's behalf.",
+      "allowedOrigins": ["http://127.0.0.1:4310", "http://localhost:4310"],
+      "provider": { "kind": "mock" },
+      "rag": { "kind": "builtin", "topK": 4 },
+      "attachments": { "enabled": true }
+    },
+    {
+      "id": "law-agent",
+      "name": "Law Agent",
+      "description": "Legal research assistant. Demo uses the mock provider and a fictional memo.",
+      "greeting": { "en": "Ask me about the documents in this workspace. I do not give legal advice.", "ko": "이 작업 공간의 문서에 대해 물어보세요. 법률 자문은 하지 않습니다." },
+      "suggestions": ["What notice period does the demo memo describe?"],
+      "systemPrompt": "You are the research assistant inside {project}. You summarise documents with citations and never present answers as legal advice.",
+      "allowedOrigins": ["http://127.0.0.1:4310", "http://localhost:4310"],
+      "provider": { "kind": "mock" },
+      "rag": { "kind": "builtin", "topK": 4 },
+      "attachments": { "enabled": true, "allowedTypes": ["text/plain", "text/markdown", "application/pdf"] }
+    },
+    {
+      "id": "lrt",
+      "name": "LRT / HRT",
+      "description": "Lifetime and healthcare recording tables. Demo uses the mock provider and a fictional diary.",
+      "greeting": { "en": "Tell me about your day, or ask about your records.", "ko": "오늘 하루를 알려주시거나 기록에 대해 물어보세요." },
+      "suggestions": ["How many steps did person A walk on Monday?"],
+      "systemPrompt": "You are the assistant inside {project}. You never diagnose or recommend medicine doses.",
+      "allowedOrigins": ["http://127.0.0.1:4310", "http://localhost:4310"],
+      "provider": { "kind": "mock" },
+      "rag": { "kind": "builtin", "topK": 3 },
+      "attachments": { "enabled": false }
+    },
+    {
+      "id": "meeting-agent",
+      "name": "Meeting Agent",
+      "description": "Meeting notes assistant. Demo uses the mock provider and fictional minutes.",
+      "greeting": { "en": "Ask me about decisions and action items from your meetings.", "ko": "회의의 결정 사항과 할 일에 대해 물어보세요." },
+      "suggestions": ["What was decided about the beta launch?", "open /meetings"],
+      "allowedOrigins": ["http://127.0.0.1:4310", "http://localhost:4310"],
+      "provider": { "kind": "mock" },
+      "rag": { "kind": "builtin", "topK": 3 },
+      "attachments": { "enabled": true }
+    }
+  ]
+}

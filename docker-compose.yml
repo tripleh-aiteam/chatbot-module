@@ -1,0 +1,25 @@
+# Development database for the reference backend: PostgreSQL 17 + pgvector.
+# Bound to loopback only. Credentials are fictional development values.
+#   npm run db:up       start (waits until healthy)
+#   npm run db:migrate  apply migrations
+#   npm run db:seed     load fictional demo documents
+#   npm run db:down     stop (data is kept in the named volume)
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: chatbot
+      POSTGRES_PASSWORD: chatbot_dev
+      POSTGRES_DB: chatbot
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - chatbot_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chatbot -d chatbot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  chatbot_pg:

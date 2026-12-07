@@ -1,36 +1,33 @@
 {
-  "name": "@triple-h/chatbot",
-  "version": "1.1.0",
-  "description": "Reusable voice + text chatbot module for multi-agent platforms (VIP, Meeting, Asset, Smart Helmet, Health). 5 pillars: Talk, Action, Perception, Proactive, Self-Improve. v1.1: streaming SSE + multi-agent routing + protocol adapters. Bilingual EN/KO, fully config-driven, agent-agnostic.",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./types": {
-      "types": "./dist/types.d.ts",
-      "default": "./dist/types.js"
-    },
-    "./engine": {
-      "types": "./dist/engine/index.d.ts",
-      "default": "./dist/engine/index.js"
-    }
+  "name": "triple-h-chatbot-platform",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Workspace for @triple-h/chatbot (client, React UI, embed), its reference backend and the showcase app.",
+  "type": "module",
+  "workspaces": [
+    "packages/chatbot",
+    "packages/server",
+    "apps/showcase"
+  ],
+  "engines": {
+    "node": ">=20.11"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
-  },
-  "files": ["dist", "src", "README.md", "CHANGELOG.md"],
-  "peerDependencies": {
-    "react": "^18.0.0 || ^19.0.0",
-    "react-dom": "^18.0.0 || ^19.0.0"
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build -w @triple-h/chatbot && npm run build -w @triple-h/chatbot-server && npm run build -w @triple-h/chatbot-showcase",
+    "typecheck": "npm run typecheck -w @triple-h/chatbot && npm run typecheck -w @triple-h/chatbot-server && npm run typecheck -w @triple-h/chatbot-showcase",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "verify": "node scripts/verify.mjs",
+    "db:up": "docker compose up -d --wait db",
+    "db:down": "docker compose down",
+    "db:migrate": "npm run db:migrate -w @triple-h/chatbot-server",
+    "db:seed": "npm run db:seed -w @triple-h/chatbot-server"
   },
   "devDependencies": {
-    "@types/react": "^18.3.0",
-    "@types/react-dom": "^18.3.0",
-    "typescript": "^5.6.0"
-  },
-  "license": "UNLICENSED",
-  "private": true
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
 }
