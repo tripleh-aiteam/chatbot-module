@@ -18,6 +18,8 @@ identity or document permissions.
    - adds `conversations.client_request_id` (idempotent conversation creation);
    - widens the message status check to `complete`, `streaming`, `cancelled`, `interrupted` and `error`.
    Existing messages keep their status; no existing row is rewritten.
+   Migration `004_message_actions.sql` adds `messages.actions` (the sanitized actions of a completed answer, so a
+   reload or another tab shows the same buttons). Nullable; existing rows are untouched.
 3. **Start the API.** It refuses to start while a migration is pending, and never falls back to memory.
 4. **Update the clients** to `@triple-h/chatbot` 2.2.0 (the `useChat`, `ChatPanel`, `ChatWidget` and embed all use
    the queue). Older clients keep working through `/chat` and `/chat/stream`, which now go through the queue.
@@ -69,6 +71,13 @@ SELECT id, conversation_id, state, attempts, error_code FROM queue_items WHERE d
 
 Do not edit these tables by hand while the API runs; use the endpoints, which keep versions, order and fencing
 consistent.
+
+### Demo projects renamed
+
+The development demo projects in `packages/server/projects.json` are now clearly fictional example hosts:
+`digital-twin` → `example-workspace`, `law-agent` → `example-docs`, `lrt` → `example-records`, `meeting-agent` →
+`example-meetings`. The adapter examples were renamed the same way. A dev database seeded by 2.1 keeps the old
+fictional rows under the old ids; nothing reads them. Run `npm run db:seed` to load the fixtures under the new ids.
 
 ### Memory mode
 

@@ -6,6 +6,7 @@ import {
   PROTOCOL_VERSION,
   USER_HEADER,
   formatSSE,
+  sanitizeAction,
   type ChatRequest,
   type ChatAction,
   type ChatResponse,
@@ -224,6 +225,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const readable = ids.length ? await deps.storage.knowledge.readableDocumentIds(readerOf(principal), ids) : new Set<string>();
     return messages.map((m) => {
       const msg = publicMessage(m);
+      if (msg.actions) {
+        // stored actions passed sanitizeAction when generated; check again on the way out (defence in depth)
+        const safe = msg.actions.map(sanitizeAction).filter((x): x is ChatAction => !!x);
+        msg.actions = safe.length ? safe : undefined;
+      }
       if (msg.citations) {
         msg.citations = msg.citations.map((c: Citation) => (c.documentId && !readable.has(c.documentId) ? { ...c, snippet: "", available: false } : c));
       }

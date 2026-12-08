@@ -1,5 +1,5 @@
 {
-  "$comment": "DEVELOPMENT DEMO projects: unverified demo identity (auth.kind \"demo\"), refused when CHATBOT_ENV=production. Verified examples: projects.review.json and examples/projects.adapters.example.json.",
+  "$comment": "DEVELOPMENT DEMO projects: FICTIONAL example host applications with unverified demo identity (auth.kind \"demo\"), refused when CHATBOT_ENV=production. They show the kinds of applications that can reuse the module; none of them is, or connects to, a real application. Verified examples: projects.review.json and examples/projects.adapters.example.json.",
   "projects": [
     {
       "id": "showcase",
@@ -33,18 +33,18 @@
       }
     },
     {
-      "id": "digital-twin",
-      "name": "Digital Twin",
-      "description": "Personal work twin (on-premise). Demo uses the mock provider and fictional notes.",
+      "id": "example-workspace",
+      "name": "Example: work notes (fictional host)",
+      "description": "A fictional personal work-notes app. Mock provider and fictional notes.",
       "greeting": {
-        "en": "Hi, I'm the Digital Twin assistant.",
-        "ko": "안녕하세요, 디지털 트윈 도우미입니다."
+        "en": "Hi, I'm the assistant of this fictional work-notes app.",
+        "ko": "안녕하세요, 이 가상 업무 노트 앱의 도우미입니다."
       },
       "suggestions": [
         "When is the Orion prototype review?",
-        "What happens to paused sources?"
+        "Which sources are left out of answers?"
       ],
-      "systemPrompt": "You are the assistant inside {project}, an on-premise personal work twin. Never claim to have acted on the user's behalf.",
+      "systemPrompt": "You are the assistant inside {project}, a fictional work-notes app. Never claim to have acted on the user's behalf.",
       "allowedOrigins": [
         "http://127.0.0.1:4310",
         "http://localhost:4310"
@@ -64,9 +64,9 @@
       }
     },
     {
-      "id": "law-agent",
-      "name": "Law Agent",
-      "description": "Legal research assistant. Demo uses the mock provider and a fictional memo.",
+      "id": "example-docs",
+      "name": "Example: document research (fictional host)",
+      "description": "A fictional document-research app. Mock provider and a fictional memo.",
       "greeting": {
         "en": "Ask me about the documents in this workspace. I do not give legal advice.",
         "ko": "이 작업 공간의 문서에 대해 물어보세요. 법률 자문은 하지 않습니다."
@@ -99,9 +99,9 @@
       }
     },
     {
-      "id": "lrt",
-      "name": "LRT / HRT",
-      "description": "Lifetime and healthcare recording tables. Demo uses the mock provider and a fictional diary.",
+      "id": "example-records",
+      "name": "Example: personal records (fictional host)",
+      "description": "A fictional personal-records app. Mock provider and a fictional diary.",
       "greeting": {
         "en": "Tell me about your day, or ask about your records.",
         "ko": "오늘 하루를 알려주시거나 기록에 대해 물어보세요."
@@ -129,9 +129,9 @@
       }
     },
     {
-      "id": "meeting-agent",
-      "name": "Meeting Agent",
-      "description": "Meeting notes assistant. Demo uses the mock provider and fictional minutes.",
+      "id": "example-meetings",
+      "name": "Example: meeting notes (fictional host)",
+      "description": "A fictional meeting-notes app. Mock provider and fictional minutes.",
       "greeting": {
         "en": "Ask me about decisions and action items from your meetings.",
         "ko": "회의의 결정 사항과 할 일에 대해 물어보세요."

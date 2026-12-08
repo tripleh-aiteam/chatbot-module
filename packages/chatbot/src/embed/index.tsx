@@ -3,7 +3,7 @@
  * (Jinja/Flask, Django, plain HTML, other frameworks). It renders inside a Shadow DOM so host styles do not leak in.
  *
  * Auto-mount:
- *   <script src="/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="meeting-agent" defer></script>
+ *   <script src="/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="example-meetings" defer></script>
  *
  * Manual (verified projects need a token callback from YOUR app's sign-in):
  *   const handle = window.TripleHChatbot.mount({ baseUrl, projectId, mode: "panel", target: "#chat",

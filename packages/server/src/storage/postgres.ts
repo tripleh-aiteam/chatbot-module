@@ -9,7 +9,7 @@ import { publicAttachment, publicMessage } from "./memory.js";
 import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs";
+const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions";
 
 export class PostgresConversationStore implements ConversationStore {
   readonly persistence = { mode: "postgres", durable: true } as const;
@@ -134,6 +134,7 @@ export class PostgresConversationStore implements ConversationStore {
         createdAt: new Date(r.created_at).toISOString(),
         provenance: r.provenance,
         sourceRefs: r.source_refs ?? [],
+        actions: r.actions ?? undefined,
       };
     });
   }

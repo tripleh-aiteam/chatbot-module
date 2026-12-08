@@ -140,6 +140,8 @@ export interface Message {
    * interrupted (the outcome could not be established, for example the server stopped mid-answer); error.
    */
   status?: "complete" | "streaming" | "cancelled" | "interrupted" | "error";
+  /** Actions offered with a completed answer (already sanitized; hosts still only run them on click). 2.2+. */
+  actions?: ChatAction[];
 }
 
 export interface Citation {

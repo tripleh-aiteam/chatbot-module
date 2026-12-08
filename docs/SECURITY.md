@@ -159,23 +159,24 @@ Examples:
   verifies assertions with PyJWT.
 - `scripts/fake-upstream.mjs` is the FAKE upstream used by the review pages.
 
-### What the real Digital Twin integration still needs
+### What a real consuming application must provide (future integration work)
 
-These are decisions and facts that only the Digital Twin owner can provide:
+The module is complete without any real application. When an application is integrated (a separate task per
+application), its owner provides:
 
-1. **The identity provider.** Which IdP issues Digital Twin users' tokens: issuer, audience, JWKS URL,
-   algorithms, and which claims carry tenant, projects, roles and groups. Alternatively, confirm that Digital Twin's
-   backend will call the chatbot server-to-server (service key plus `x-chatbot-on-behalf-of`).
-2. **Search endpoint changes.** Digital Twin's `/api/rag/search` (or its replacement) must verify the assertion
-   and filter by the owner's sources **before** ranking. It must also expose an access-check endpoint
-   (`POST { source_ids } → { accessible }`).
-3. **The mapping from Digital Twin sources to `sourceId`, and the revocation rules.** For example, a paused or
-   deleted source must become inaccessible.
-4. **Key custody.** Where the assertion signing key and the service keys live (a secret store or mounted files),
+1. **The identity provider:** issuer, audience, JWKS URL, algorithms, and the claims that carry tenant, projects,
+   roles and groups. Or: the application's backend calls the chatbot server-to-server (service key plus
+   `x-chatbot-on-behalf-of`).
+2. **Its search service, if it keeps one:** verify the assertion, filter by the user's permissions **before**
+   ranking, and expose the access check (`POST { source_ids } → { accessible }`).
+3. **The mapping from its sources to `sourceId`, and the revocation rules** (for example, an archived or deleted
+   source must become inaccessible).
+4. **Key custody:** where the assertion signing key and the service keys live (a secret store or mounted files),
    and the rotation procedure.
 5. **A production `CHATBOT_ENV`, with no demo projects.**
 
-Until then, the review project `review-adapter` exercises the contract against the FAKE upstream only.
+Verified so far **with example services only**: the FAKE upstream (`review-adapter`, `adapter-identity.test.ts`)
+and the example FastAPI service (`npm run test:examples`). See [CONSUMER_CONTRACT.md](CONSUMER_CONTRACT.md).
 
 ## 5. Other protections (unchanged from 2.0)
 

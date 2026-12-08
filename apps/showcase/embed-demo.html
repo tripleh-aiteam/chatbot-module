@@ -16,7 +16,7 @@
     <script src="/embed/chatbot-embed.js"></script>
     <script>
       if (window.TripleHChatbot) {
-        window.TripleHChatbot.mount({ baseUrl: window.__API__, projectId: "meeting-agent", mode: "panel", target: "#chat", userId: "embed-demo-user" });
+        window.TripleHChatbot.mount({ baseUrl: window.__API__, projectId: "example-meetings", mode: "panel", target: "#chat", userId: "embed-demo-user" });
       } else {
         document.getElementById("chat").textContent = "The embed is not built yet. Run: npm run build -w @triple-h/chatbot";
       }

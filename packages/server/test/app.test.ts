@@ -203,3 +203,27 @@ describe("legacy 1.x compatibility routes", () => {
     expect(text).toContain("Mock reply from the Demo assistant");
   });
 });
+
+describe("actions in history (2.2)", () => {
+  it("a completed answer keeps its sanitized actions, so a reload or another tab shows the same buttons", async () => {
+    const { provider } = recordingProvider([
+      { type: "text", delta: "Here." },
+      { type: "action", action: { type: "navigate", to: "/reports", label: "Open reports" } },
+      { type: "action", action: { type: "script", code: "alert(1)" } }, // dropped by sanitizeAction
+    ]);
+    const { app, storage } = await testApp({ providerFor: () => provider });
+    const r = await streamChat(app, "demo", { message: "reports?" }, { "x-chatbot-user": "u1" });
+    const cid = (r.events.find((e) => e.event === "start")!.data as { conversationId: string }).conversationId;
+    const read = async () =>
+      (await app.inject({ url: `/v1/projects/demo/conversations/${cid}/messages`, headers: { "x-chatbot-user": "u1" } })).json().messages as { role: string; actions?: unknown[] }[];
+    expect((await read()).find((m) => m.role === "assistant")!.actions).toEqual([{ type: "navigate", to: "/reports", label: "Open reports" }]);
+
+    // defence in depth: an unsafe action that somehow reached storage is not served
+    const answer = (await storage.conversations.listMessages(cid)).find((m) => m.role === "assistant")!;
+    await (storage.conversations as unknown as { updateMessageSync: (id: string, p: object) => void }).updateMessageSync(answer.id, {
+      actions: [{ type: "navigate", to: "javascript:alert(1)" }, { type: "ui_command", command: "open_settings" }],
+    });
+    expect((await read()).find((m) => m.role === "assistant")!.actions).toEqual([{ type: "ui_command", command: "open_settings" }]);
+    await app.close();
+  });
+});

@@ -272,7 +272,7 @@ export class QueueWorker {
           citations = res.citations;
           sourceRefs = res.sourceRefs;
           r.text = res.text || r.text;
-          if (res.status === "complete") outcome = { state: "completed", text: res.text, citations, provenance: provenance(), sourceRefs };
+          if (res.status === "complete") outcome = { state: "completed", text: res.text, citations, provenance: provenance(), sourceRefs, actions: res.actions };
           else if (res.status === "error") outcome = failed(res.error?.code ?? "failed", res.error?.message ?? "The answer failed.");
           else outcome = this.stoppedOutcome(r, citations, provenance(), sourceRefs);
         }

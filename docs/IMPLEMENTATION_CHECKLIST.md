@@ -2,7 +2,17 @@
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
+**Scope:** `chatbot-module` is an independent product. It is built and verified with fictional projects, users and
+documents and with clearly labelled example services. No consuming application (Digital Twin, Law Agent, LRT, Meeting
+Agent or any other) is connected; each one is a separate, future integration task. What a consumer must supply:
+[CONSUMER_CONTRACT.md](CONSUMER_CONTRACT.md).
+
 **Status key:** ✅ done and checked · ⚠️ done with a stated limit · ⏳ not done.
+
+**Verification levels** (never merged into one claim):
+- **[example]** adapter contract verified with an example service shipped in this repository (dev IdP, FAKE upstream,
+  example FastAPI service, in-test gateways, local Ollama models);
+- **[real app]** verified against a real consuming application. **No row has this level yet.**
 
 **Commands used as evidence:**
 - `npm run verify`, which runs:
@@ -13,6 +23,8 @@ Each requirement from the implementation brief, with the code that meets it and 
   - with Docker running: database migrate and seed, the PostgreSQL integration tests, and e2e in PostgreSQL mode.
 - `npm test`
 - `npm run test:e2e`
+- `npm run test:live` (opt-in, needs local Ollama) and `npm run test:examples` (opt-in, needs Python with fastapi,
+  uvicorn and pyjwt).
 
 ## Architecture and packaging
 
@@ -33,7 +45,7 @@ Each requirement from the implementation brief, with the code that meets it and 
 
 | # | Requirement | Where | Evidence | |
 |---|---|---|---|---|
-| 11 | HTTP adapters for existing FastAPI backends | `providers/http-backend.ts`, `rag/index.ts` `HttpRetriever`, `examples/fastapi-adapter/main.py` | `http-adapters.test.ts` (fake upstream) | ⚠️ the example's field names are placeholders; not run against the real Digital Twin, Law Agent or VIP |
+| 11 | HTTP adapters for existing FastAPI backends | `providers/http-backend.ts`, `rag/index.ts` `HttpRetriever`, `examples/fastapi-adapter/main.py` | `http-adapters.test.ts` (fake upstream); `example-fastapi.test.ts` | ✅ [example]; no [real app] yet (future, per application) |
 | 12 | Standard backend | the reference server with `builtin` RAG | `app.test.ts`, `postgres.test.ts` | ✅ |
 | 13 | Headless client | `ChatClient`, `examples/headless-node.mjs` | `client.test.ts`; e2e headless test | ✅ |
 | 14 | Project-aware: one server, many projects | `projects.json`, `projects.ts` | `app.test.ts` "continues a conversation… hides it from other users"; e2e "per-project knowledge…" | ✅ |
@@ -85,7 +97,7 @@ All test files are under `packages/server/test` unless the path says otherwise.
 | 38 | Same source id cannot overwrite another owner's document | namespace + `documents_source_identity` | `permissions.test.ts`; review `#documents` | ✅ |
 | 39 | Filter before top-k for vector, keyword and RRF; citations and previews; re-check on open | `storage/postgres.ts` `readableSql`, `storage/memory.ts` | `permissions.test.ts` store parity (memory and PostgreSQL); recorded provider payloads | ✅ |
 | 40 | History after revocation or deletion | `chat-service.ts` `modelHistory`, provenance | `history.test.ts`; review `#revocation` | ✅ |
-| 41 | HTTP adapter delegation (signed assertion, fail closed) and a FastAPI example | `auth/assertion.ts`, `HttpRetriever`, `examples/fastapi-adapter/main.py` | `adapter-identity.test.ts` (FAKE upstream); review `#adapter`; the FastAPI example was run against real server-signed assertions | ⚠️ not run against the real Digital Twin (see SECURITY.md §4) |
+| 41 | HTTP adapter delegation (signed assertion, fail closed) and a FastAPI example | `auth/assertion.ts`, `HttpRetriever`, `examples/fastapi-adapter/main.py` | `adapter-identity.test.ts` (FAKE upstream); review `#adapter`; `example-fastapi.test.ts` runs the example service against real server-signed assertions | ✅ [example]; no [real app] yet |
 | 42 | Versioned migration, tested on existing records; classification path | `db/migrations/002_identity_permissions.sql`, `db/classify.ts` | `postgres.test.ts` migration 002 test | ✅ |
 | 43 | Client message queue (type while an answer streams) | replaced in 2.2 by the server queue (44–58) | — | ✅ |
 
@@ -112,24 +124,42 @@ Server tests are in `packages/server/test/queue.test.ts` and run against both st
 | 57 | Clients: same contract in client, useChat, panel, widget, embed; stale callbacks ignored; en/ko; accessibility | `client/index.ts`, `useChat.ts`, `ChatPanel.tsx` | `ChatPanel.test.tsx` against the real server (9 tests incl. account switch) | ✅ |
 | 58 | Headless API documented with a working example | `examples/headless-queue.mjs`, INTEGRATION.md | run against the local API (see the PR) | ✅ |
 
+## 2.2.0: independent-product scope
 
-## Not done yet
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 59 | No consuming application's routes, identity, schema or business rules in shared code; fictional demo projects | `projects.json` (`example-workspace`, `example-docs`, `example-records`, `example-meetings`), `fixtures/demo-documents.ts`, `examples/projects.adapters.example.json` | `units.test.ts`; e2e project switch; `grep` for application names in `packages/` (only a migration-002 test fixture keeps old ids) | ✅ |
+| 60 | Consumer contract documented (registration, identity, knowledge, provider, storage, actions, pages) | `docs/CONSUMER_CONTRACT.md`, SECURITY.md §4 | review of the document | ✅ |
+| 61 | Generic HTTP search + answer adapters against a labelled example service, with per-user permissions | `examples/fastapi-adapter/main.py` | `npm run test:examples` (3 tests: answers as the verified user; Alice/Bob/other tenant see different documents; 401 without an assertion) | ✅ [example] |
+| 62 | Real local LLM and embedding models inside the module | `providers/ollama.ts`, `embeddings` `OllamaEmbedder` | `npm run test:live` (embedding ordering; two queued questions answered in order with citations from the built-in store) with `gemma3:4b` and `qwen3.5` + `bge-m3` | ✅ [example] |
+| 63 | Answer actions (navigation, tools) are stored with the answer and survive reload; run only on click | `db/migrations/004_message_actions.sql`, `Message.actions`, `visibleMessages` re-sanitizes | `app.test.ts` "actions in history (2.2)"; `ChatPanel.test.tsx` "actions run only on click…" (`onAction`, `commands`, unknown command ignored) | ✅ |
+| 64 | Reuse shown through React, non-React embed and headless examples | `apps/showcase`, `examples/embed.html`, `examples/headless-*.mjs` | e2e suite; headless example runs | ✅ [example] |
 
-- **Queue:**
-  - live tokens reach only the tabs connected to the process that runs the answer; tabs on other processes see the
-    text at each heartbeat (about 1.5 s);
-  - membership changes in the identity provider apply when the token expires (the server cannot re-ask the IdP);
-  - no per-tenant fairness beyond `maxActivePerOwner`; no admin UI for paused conversations (SQL and API only).
 
-- **Search scale:** an ANN index (HNSW) per embedding model; search is currently exact.
-- **Real identity provider:** connect a real IdP and the real Digital Twin search (see SECURITY.md §4). Only the
-  fictional dev IdP and the FAKE upstream have been exercised.
-- **Multiple instances:** a shared rate limiter and JWKS cache.
-- **Attachments:** PDF, Office and image text extraction; antivirus scanning.
-- **Data management:** retention and deletion endpoints.
-- **Voice:** transcription and speech are not in v2 yet (they remain in `ChatbotOverlay`).
-- **Real projects:**
-  - run the adapters against the real Digital Twin, Law Agent and VIP backends (Digital Twin search needs a service
-    token);
-  - extract the VIP backend.
-- **Dev runner:** `npm run dev` does not notice when the API process crashes under `tsx watch`; restart it by hand.
+## Next stage, inside chatbot-module (prioritized)
+
+**P1**
+1. **Installable distribution:** both packages are `private`. Publish-ready `@triple-h/chatbot` (and a server image
+   or package), `npm pack` checks, and a consumer test **outside** this monorepo (a fresh fictional host app that
+   installs the packed tarballs).
+2. **Data lifecycle:** there is no endpoint to delete a conversation, export a user's data or apply retention. Add
+   owner-scoped delete/export, a retention setting per project, and attachment clean-up.
+3. **Multiple instances:** a shared rate limiter and JWKS cache, and live tokens across processes (today tabs on
+   another process see text at each heartbeat, about 1.5 s).
+
+**P2**
+4. **Attachments:** PDF and Office text extraction (PDF is accepted but not read), antivirus hook.
+5. **Search scale:** an ANN index (HNSW) per embedding model; search is exact today.
+6. **Operations:** admin API/UI for paused conversations, per-tenant fairness beyond `maxActivePerOwner`.
+
+**P3**
+7. **Voice** in v2 (still only in `ChatbotOverlay`).
+8. **Dev runner:** `npm run dev` does not notice when the API crashes under `tsx watch`.
+
+Known limits that stay: membership changes in the identity provider apply when the token expires.
+
+## Future, separate tasks (not blockers)
+
+Integration with each real consuming application (Digital Twin, Law Agent, LRT, Meeting Agent and others), following
+[CONSUMER_CONTRACT.md §8](CONSUMER_CONTRACT.md#8-checklist-for-a-real-integration-future-task-per-application). Only
+then can a row be marked **[real app]**, for that application only.

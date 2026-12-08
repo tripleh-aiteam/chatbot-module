@@ -116,11 +116,12 @@ describe.skipIf(!url)("migration 002 on existing 2.0 records (fresh throw-away d
       expect(hits).toEqual([]);
       const demoHits = await storage.knowledge.search({ tenantId: "demo", projectId: "meeting-agent", subject: "demo:anyone", groups: [] }, "minutes beta launch", [1, 0, 0], "m", 5);
       expect(demoHits.map((h) => h.sourceId)).toEqual(["demo-meet-1"]);
+      // (2.0-era project id "meeting-agent": migration 002 matches the 2.0 fixtures literally)
       // a verified "alice" does not inherit the unverified legacy conversation
       expect(await storage.conversations.listConversations({ tenantId: "default", projectId: "meeting-agent", subject: "alice" })).toEqual([]);
 
       // 003 (message queue) on the same 2.1-shaped records: existing messages keep their status; no queue rows appear
-      expect(await migrate(dbUrl, () => {})).toEqual(["003_message_queue"]);
+      expect(await migrate(dbUrl, () => {}, { upTo: "003_message_queue" })).toEqual(["003_message_queue"]);
       expect((await db.query("SELECT role, status, provenance FROM messages ORDER BY created_at")).rows).toEqual([
         { role: "user", status: "complete", provenance: "none" },
         { role: "assistant", status: "complete", provenance: "unknown" },

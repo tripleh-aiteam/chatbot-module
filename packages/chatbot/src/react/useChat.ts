@@ -518,7 +518,7 @@ export function useChat(options: UseChatOptions): UseChat {
         role: m.role as "user" | "assistant",
         text,
         citations: m.citations ?? (isLive ? live!.citations : undefined),
-        actions: actions[m.id],
+        actions: actions[m.id] ?? m.actions,
         attachments: m.attachments,
         status: m.status ?? "complete",
         error: m.status === "error" ? (errors.get(m.id) ?? "This answer failed.") : m.status === "interrupted" ? errors.get(m.id) : undefined,

@@ -1,7 +1,10 @@
 # @triple-h/chatbot — reusable, project-aware chatbot platform (2.2.0)
 
-One chat platform for every Triple H application (Digital Twin, Law Agent, LRT/HRT, Meeting Agent, VIP and others),
-so no project builds its own chatbot again. Each application is a **project** with its own model provider,
+A reusable chat module, built and verified as an **independent product**, so no application builds its own
+chatbot again. Applications such as Digital Twin, Law Agent, LRT/HRT or Meeting Agent are possible future
+consumers; none of them is connected, required or built into the shared code. Development and tests use fictional
+projects, users and documents, and clearly labelled example services
+([docs/CONSUMER_CONTRACT.md](docs/CONSUMER_CONTRACT.md)). Each application is a **project** with its own model provider,
 knowledge source, prompt and allowed origins. Projects can also keep their existing backend: the reference server
 reaches it through HTTP adapters.
 
@@ -87,6 +90,8 @@ the manual steps.
 | `npm run build` | Library (ESM + types), embed bundle, server, showcase |
 | `npm run typecheck` | `tsc --noEmit` in every workspace |
 | `npm test` | Unit and integration tests (Vitest). PostgreSQL tests run when `TEST_DATABASE_URL` is set |
+| `npm run test:live` | Opt-in: real local models through Ollama (`gemma3:4b` + `bge-m3` by default; `LIVE_OLLAMA_URL`, `LIVE_CHAT_MODEL`, `LIVE_EMBED_MODEL`) |
+| `npm run test:examples` | Opt-in: the HTTP adapters against the example FastAPI service (needs Python with fastapi, uvicorn, pyjwt[crypto]) |
 | `npm run test:e2e` | Playwright tests against a real API + showcase on 4320/4321 (`E2E_STORAGE=postgres` for the database) |
 | `npm run verify` | Runs, in order: typecheck, tests, build, e2e (memory), then PostgreSQL up/migrate/seed, database tests and e2e (postgres) |
 | `npm run db:up` / `db:down` | Start / stop the development database (`docker-compose.yml`) |
@@ -100,18 +105,18 @@ the manual steps.
 ```tsx
 // React host (verified project): a short-lived token from your own sign-in
 import { ChatWidget } from "@triple-h/chatbot/react";
-<ChatWidget baseUrl="http://127.0.0.1:4311" projectId="digital-twin" getToken={({ forceRefresh }) => session.chatbotToken(forceRefresh)} />
+<ChatWidget baseUrl="http://127.0.0.1:4311" projectId="your-project" getToken={({ forceRefresh }) => session.chatbotToken(forceRefresh)} />
 ```
 
 ```html
 <!-- any page; myChatbotToken is a global function returning a short-lived token -->
-<script src="/static/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="meeting-agent" data-token-function="myChatbotToken" defer></script>
+<script src="/static/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="your-project" data-token-function="myChatbotToken" defer></script>
 ```
 
 ```ts
 // headless (custom UI, scripts, other frameworks)
 import { ChatClient } from "@triple-h/chatbot/client";
-const client = new ChatClient({ baseUrl, projectId: "law-agent", getToken });
+const client = new ChatClient({ baseUrl, projectId: "your-project", getToken });
 await client.stream({ message: "Summarise the memo" }, { onToken: (d) => render(d) });
 // or the server queue: client.submit(cid, { clientSubmissionId, message }) + client.watch(cid, …)
 // (examples/headless-queue.mjs)
@@ -119,6 +124,7 @@ await client.stream({ message: "Summarise the memo" }, { onToken: (d) => render(
 
 ## Documentation
 
+- [docs/CONSUMER_CONTRACT.md](docs/CONSUMER_CONTRACT.md): what a consuming application must supply, and the two verification levels (example service vs. real application).
 - [INTEGRATION.md](INTEGRATION.md): adding a project, providers, adapters to existing backends, React, embed, headless.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): the v2 HTTP + SSE protocol, including the message queue.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): boundaries, data flow, storage, decisions.

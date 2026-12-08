@@ -108,6 +108,9 @@ The server and the client both pass every action through `sanitizeAction`. Anyth
 | `interrupted` | The run was lost after the model call started (server shutdown or crash, lost lease). The outcome is unknown; it is **not** regenerated automatically. |
 | `error` | The provider or the evidence check failed, or the answer exceeded the time limit (`time_limit`, default 5 minutes). |
 
+A completed answer also carries its `actions` (sanitized when generated, and again when read), so every view of the
+conversation — a reload, another tab — shows the same buttons. 2.2+, migration 004.
+
 Answers are created as `streaming` with provenance `unknown`. A crashed run therefore never leaves an answer marked
 `complete`, and its partial text is never sent to the model as history.
 

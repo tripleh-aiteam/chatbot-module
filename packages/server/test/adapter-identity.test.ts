@@ -3,7 +3,7 @@
  *
  * FAKE UPSTREAM: everything here runs against a local Fastify server that imitates a project's search service and
  * backend. It verifies the chatbot's assertion with real cryptography and applies its own per-user permissions, but it
- * is NOT a real Digital Twin / Law Agent integration (that needs each project's real search and identity contract;
+ * is NOT a real consuming application (that needs the application's real search and identity contract;
  * see docs/SECURITY.md "Information still required for real integrations").
  */
 import Fastify, { type FastifyInstance } from "fastify";

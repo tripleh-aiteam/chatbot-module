@@ -2,7 +2,7 @@
 /**
  * FAKE upstream search service (development only) for the adapter review page.
  *
- * It stands in for a project's own knowledge service (for example Digital Twin's search) and shows the delegation
+ * It stands in for a project's own knowledge service (an example service, not a real application) and shows the delegation
  * contract the real one must follow:
  *   - every request carries a short-lived assertion signed by the chatbot server (Authorization: Bearer <jwt>);
  *   - the upstream VERIFIES it (issuer, audience = this upstream, algorithm, expiry) with the chatbot's public key;

@@ -61,6 +61,16 @@ Users can keep sending while an answer is generated. The server, not the browser
   are ignored. English and Korean text.
 - Reconnect checks with the server (`/me`) that the caller is accepted again; it sends nothing.
 
+#### Independent product scope
+- The module is built and verified on its own. Demo projects and adapter examples are now clearly FICTIONAL host
+  applications (`example-workspace`, `example-docs`, `example-records`, `example-meetings`, …); no real
+  application's routes or rules remain in shared code, fixtures or examples.
+- Answers keep their sanitized actions (`Message.actions`, migration `004_message_actions.sql`), so reloads and other
+  tabs show the same navigation and tool buttons; actions are re-sanitized when read.
+- Opt-in tests: `npm run test:live` (real local models through Ollama: chat + embeddings, through the queue and the
+  built-in knowledge) and `npm run test:examples` (the HTTP adapters against the example FastAPI service).
+- `docs/CONSUMER_CONTRACT.md`: what an application must supply, and the two verification levels.
+
 #### Review and docs
 - `review.html#queue`: 12 automated scenarios and manual steps; project `review-queue` (fictional users).
 - `examples/headless-queue.mjs`; PROTOCOL, ARCHITECTURE, SECURITY, MIGRATION (2.1 → 2.2), INTEGRATION updated.

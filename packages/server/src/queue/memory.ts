@@ -368,6 +368,7 @@ export class MemoryQueueStore implements QueueStore {
         status: o.state === "completed" ? "complete" : o.state === "cancelled" ? "cancelled" : o.state === "interrupted" ? "interrupted" : "error",
         provenance: o.provenance,
         sourceRefs: o.sourceRefs,
+        actions: o.state === "completed" && o.actions?.length ? o.actions : undefined,
       });
     }
     item.state = o.state;

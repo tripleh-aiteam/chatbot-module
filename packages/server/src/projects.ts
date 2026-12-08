@@ -1,5 +1,5 @@
 /**
- * Project registry. Each consuming application (Digital Twin, Law Agent, LRT, Meeting Agent, …) is one project with its
+ * Project registry. Each consuming application is one project with its
  * own provider, knowledge (RAG) source, prompt and allowed browser origins. Loaded from a JSON file (projects.json).
  *
  * Secrets never live in the file: header values and keys use "env:VARIABLE" references resolved on the server.
@@ -125,7 +125,7 @@ export type RagConfig =
   | { kind: "none" }
   /** Built-in store: pgvector + full-text in PostgreSQL (or the demo memory store in memory mode). */
   | { kind: "builtin"; topK?: number; embeddings?: EmbeddingConfig }
-  /** Adapter to an EXISTING project search endpoint (for example Digital Twin's /api/rag/search). */
+  /** Adapter to an EXISTING project search endpoint (the host application's own search service). */
   | {
       kind: "http";
       url: string;

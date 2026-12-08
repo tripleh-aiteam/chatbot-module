@@ -150,13 +150,13 @@ describe("example adapter configuration", () => {
     const { fileURLToPath } = await import("node:url");
     const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../examples/projects.adapters.example.json");
     const registry = ProjectRegistry.fromFile(file);
-    expect(registry.ids()).toEqual(["digital-twin-local", "law-agent-fastapi", "vip", "meeting-agent-gateway", "server-to-server"]);
+    expect(registry.ids()).toEqual(["example-local-models", "example-fastapi-backend", "example-legacy-talk", "example-openai-gateway", "server-to-server"]);
   });
 
   it("the shipped projects.json is valid and uses only the mock provider", async () => {
     const { fileURLToPath } = await import("node:url");
     const registry = ProjectRegistry.fromFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../projects.json"));
-    expect(registry.ids()).toEqual(["showcase", "digital-twin", "law-agent", "lrt", "meeting-agent"]);
+    expect(registry.ids()).toEqual(["showcase", "example-workspace", "example-docs", "example-records", "example-meetings"]);
     for (const p of registry.all()) expect(p.provider.kind).toBe("mock");
   });
 

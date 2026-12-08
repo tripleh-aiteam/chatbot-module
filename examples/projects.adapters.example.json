@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "Example VERIFIED project entries that connect the reference server to EXISTING project backends.",
+    "Example VERIFIED project entries for FICTIONAL host applications that keep their own backends. None of them is a real application.",
     "Copy the entries you need into your own projects file (CHATBOT_PROJECTS_FILE).",
     "URLs, issuers, audiences and field names below are PLACEHOLDERS: check them against each project's real API and identity provider.",
     "Secrets are never written here: 'env:NAME' / 'file:path' values are read on the server only.",
@@ -8,49 +8,49 @@
   ],
   "projects": [
     {
-      "id": "digital-twin-local",
-      "name": "Digital Twin (local models)",
+      "id": "example-local-models",
+      "name": "Example host: local models + its own search service (fictional)",
       "allowedOrigins": ["http://127.0.0.1:5180"],
       "auth": {
         "kind": "verified",
-        "tenant": "tripleh",
+        "tenant": "example-tenant",
         "jwt": {
-          "issuer": "https://idp.example.internal/realms/tripleh",
+          "issuer": "https://idp.example.internal/realms/example-a",
           "audience": "triple-h-chatbot",
           "algorithms": ["RS256", "ES256"],
-          "jwksUrl": "https://idp.example.internal/realms/tripleh/protocol/openid-connect/certs"
+          "jwksUrl": "https://idp.example.internal/realms/example-a/protocol/openid-connect/certs"
         }
       },
       "provider": { "kind": "ollama", "model": "qwen3.5:latest" },
       "rag": {
         "kind": "http",
-        "url": "http://127.0.0.1:8700/api/rag/search",
+        "url": "http://127.0.0.1:8700/search",
         "queryField": "query",
         "topKField": "limit",
         "resultsPath": "results",
         "map": { "sourceId": "id", "title": "title", "snippet": "text", "score": "score" },
         "identity": {
           "mode": "signed-assertion",
-          "audience": "digital-twin-rag",
+          "audience": "example-search",
           "alg": "ES256",
           "signingKey": "env:CHATBOT_ASSERTION_PRIVATE_KEY",
           "kid": "chatbot-2026-12"
         },
-        "accessCheckUrl": "http://127.0.0.1:8700/api/rag/access-check"
+        "accessCheckUrl": "http://127.0.0.1:8700/access-check"
       },
       "attachments": { "enabled": false }
     },
     {
-      "id": "law-agent-fastapi",
-      "name": "Law Agent (existing FastAPI backend, see examples/fastapi-adapter)",
+      "id": "example-fastapi-backend",
+      "name": "Example host: an existing FastAPI backend (see examples/fastapi-adapter)",
       "allowedOrigins": ["http://127.0.0.1:3000"],
       "auth": {
         "kind": "verified",
         "jwt": {
-          "issuer": "https://idp.example.internal/realms/law",
+          "issuer": "https://idp.example.internal/realms/example-b",
           "audience": "triple-h-chatbot",
           "algorithms": ["RS256"],
-          "jwksUrl": "https://idp.example.internal/realms/law/protocol/openid-connect/certs",
+          "jwksUrl": "https://idp.example.internal/realms/example-b/protocol/openid-connect/certs",
           "claims": { "tenant": "org", "projects": "chatbot_projects", "roles": "roles", "groups": "groups" }
         }
       },
@@ -61,31 +61,31 @@
         "replyPath": "answer",
         "actionsPath": "actions",
         "timeoutMs": 120000,
-        "identity": { "mode": "signed-assertion", "audience": "law-agent-backend", "alg": "ES256", "signingKey": "env:CHATBOT_ASSERTION_PRIVATE_KEY" }
+        "identity": { "mode": "signed-assertion", "audience": "example-backend", "alg": "ES256", "signingKey": "env:CHATBOT_ASSERTION_PRIVATE_KEY" }
       },
       "rag": { "kind": "none" }
     },
     {
-      "id": "vip",
-      "name": "VIP Agent (1.x /chatbot/talk backend without per-user data)",
+      "id": "example-legacy-talk",
+      "name": "Example host: a 1.x /chatbot/talk backend without per-user data",
       "allowedOrigins": ["http://127.0.0.1:3001"],
       "auth": {
         "kind": "verified",
-        "jwt": { "issuer": "https://idp.example.internal/realms/vip", "audience": "triple-h-chatbot", "algorithms": ["RS256"], "jwksUrl": "https://idp.example.internal/realms/vip/protocol/openid-connect/certs" }
+        "jwt": { "issuer": "https://idp.example.internal/realms/example-c", "audience": "triple-h-chatbot", "algorithms": ["RS256"], "jwksUrl": "https://idp.example.internal/realms/example-c/protocol/openid-connect/certs" }
       },
       "provider": { "kind": "http", "url": "http://127.0.0.1:8001/chatbot/talk", "format": "legacy-talk", "identity": { "mode": "none" } },
       "rag": { "kind": "none" }
     },
     {
-      "id": "meeting-agent-gateway",
-      "name": "Meeting Agent (OpenAI-compatible gateway, built-in knowledge)",
+      "id": "example-openai-gateway",
+      "name": "Example host: an OpenAI-compatible gateway with built-in knowledge",
       "allowedOrigins": ["http://127.0.0.1:8100"],
       "auth": {
         "kind": "verified",
-        "tenant": "tripleh",
-        "jwt": { "issuer": "https://idp.example.internal/realms/tripleh", "audience": "triple-h-chatbot", "algorithms": ["RS256"], "jwksUrl": "https://idp.example.internal/realms/tripleh/protocol/openid-connect/certs" }
+        "tenant": "example-tenant",
+        "jwt": { "issuer": "https://idp.example.internal/realms/example-a", "audience": "triple-h-chatbot", "algorithms": ["RS256"], "jwksUrl": "https://idp.example.internal/realms/example-a/protocol/openid-connect/certs" }
       },
-      "provider": { "kind": "openai-compatible", "baseUrl": "http://127.0.0.1:8080/v1", "model": "local-model", "apiKey": "env:MEETING_GATEWAY_KEY" },
+      "provider": { "kind": "openai-compatible", "baseUrl": "http://127.0.0.1:8080/v1", "model": "local-model", "apiKey": "env:EXAMPLE_GATEWAY_KEY" },
       "rag": { "kind": "builtin", "topK": 4, "embeddings": { "kind": "ollama", "model": "bge-m3" } },
       "knowledge": { "ingestRoles": ["contributor", "admin"], "publishRoles": ["admin"] },
       "attachments": { "enabled": true }
@@ -96,7 +96,7 @@
       "allowedOrigins": [],
       "auth": {
         "kind": "verified",
-        "tenant": "tripleh",
+        "tenant": "example-tenant",
         "services": [
           {
             "id": "host-backend",

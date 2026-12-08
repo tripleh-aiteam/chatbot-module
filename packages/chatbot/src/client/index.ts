@@ -40,7 +40,7 @@ export type TokenProvider = (opts: { forceRefresh: boolean }) => string | null |
 export interface ChatClientOptions {
   /** Backend base URL, for example "http://127.0.0.1:4311". */
   baseUrl: string;
-  /** Project this client talks to, for example "digital-twin". */
+  /** Project this client talks to, for example "example-docs". */
   projectId: string;
   /**
    * Verified projects: the token callback. Each request asks it for the current token and sends

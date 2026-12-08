@@ -11,7 +11,7 @@
  *
  * v2 quick start:
  *   import { ChatWidget } from "@triple-h/chatbot/react";
- *   <ChatWidget baseUrl="http://127.0.0.1:4311" projectId="digital-twin" />
+ *   <ChatWidget baseUrl="http://127.0.0.1:4311" projectId="example-workspace" />
  *
  * Legacy 1.x (same props; generated-code "script" actions removed in 2.0.0):
  *   import { ChatbotOverlay } from "@triple-h/chatbot";

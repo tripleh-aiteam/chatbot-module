@@ -31,6 +31,12 @@ function gatedProvider() {
       });
       calls.push({ query: input.query, conversationId: input.conversationId, release, failWith });
       yield { type: "text", delta: `answer to ${input.query}` };
+      if (input.query.includes("[actions]")) {
+        yield { type: "action", action: { type: "navigate", to: "/reports", label: "Open reports" } };
+        yield { type: "action", action: { type: "ui_command", command: "open_settings", label: "Settings" } };
+        yield { type: "action", action: { type: "ui_command", command: "not_registered", label: "Unknown tool" } };
+        return;
+      }
       await Promise.race([gate, new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }))]);
       if (signal.aborted) return;
       yield { type: "text", delta: " (done)" };
@@ -238,6 +244,27 @@ describe("ChatPanel with the server queue", () => {
     expect((await screen.findByTestId("chatbot-notice")).textContent).toMatch(/could not be cancelled/);
     expect(screen.queryByTestId("chatbot-queue")).toBeNull(); // nothing moved into the new conversation
     expect(screen.queryAllByTestId("chatbot-turn-user")).toHaveLength(0);
+  });
+
+  it("navigation and tool actions appear as buttons and run only on click, through the host's handlers", async () => {
+    const navigated: string[] = [];
+    const tools: string[] = [];
+    render(
+      panel(freshUser(), {
+        onAction: (a: { type: string; to?: string }) => (a.type === "navigate" ? (navigated.push(a.to!), true) : false),
+        commands: { open_settings: () => void tools.push("open_settings") },
+      }),
+    );
+    await screen.findByText("Hello from the demo");
+    await type("[actions] show me");
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-action").map((b) => b.textContent)).toEqual(["Open reports", "Settings", "Unknown tool"]), { timeout: 4000 });
+    expect([navigated, tools]).toEqual([[], []]); // nothing ran on its own
+    const [nav, settings, unknown] = screen.getAllByTestId("chatbot-action");
+    fireEvent.click(nav);
+    fireEvent.click(settings);
+    fireEvent.click(unknown); // no handler registered: nothing happens
+    expect(navigated).toEqual(["/reports"]);
+    expect(tools).toEqual(["open_settings"]);
   });
 
   it("switching account drops the old account's late events (no cross-account text)", async () => {

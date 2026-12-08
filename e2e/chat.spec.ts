@@ -36,7 +36,7 @@ test("a mock-backed conversation streams token by token, cites sources, and surv
 
 test("per-project knowledge and safe action buttons", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("project-select").selectOption("meeting-agent");
+  await page.getByTestId("project-select").selectOption("example-meetings");
   await expect(page.getByText("Ask me about decisions and action items from your meetings.")).toBeVisible();
   await page.getByTestId("chatbot-input").fill("What was decided about the beta launch? open /meetings");
   await page.getByTestId("chatbot-send").click();

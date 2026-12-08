@@ -122,5 +122,5 @@ lock.
   conversation's messages; row locks, a partial unique index and LISTEN/NOTIFY are enough at this scale.
 - **One project registry file:** projects are configuration, not code. Adding an application needs no code change.
 - **2.0.0 is a major version:** removing generated-code execution breaks the 1.x action contract (see MIGRATION.md).
-- **Built-in RAG is a baseline:** projects with mature RAG (Digital Twin) keep it and connect through the `http`
+- **Built-in RAG is a baseline:** applications with their own mature search keep it and connect through the `http`
   retriever.

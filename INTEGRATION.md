@@ -1,5 +1,10 @@
 # Integration guide — `@triple-h/chatbot` 2.x
 
+The module is an independent product. This guide shows how an application plugs in; the full list of what an
+application must supply is in [docs/CONSUMER_CONTRACT.md](docs/CONSUMER_CONTRACT.md). The demo projects in
+`packages/server/projects.json` (`example-workspace`, `example-docs`, `example-records`, `example-meetings`) are
+FICTIONAL host applications.
+
 Adding the chatbot to a project takes four steps. Choose the step 2 option that matches what the project has today.
 
 ## 1. Register the project
@@ -8,8 +13,8 @@ Add an entry to `packages/server/projects.json`, or to your own file named by `C
 
 ```json
 {
-  "id": "law-agent",
-  "name": "Law Agent",
+  "id": "your-project",
+  "name": "Your application",
   "greeting": { "en": "Ask me about your documents.", "ko": "문서에 대해 물어보세요." },
   "suggestions": ["Summarise the latest memo"],
   "systemPrompt": "You are the research assistant inside {project}. Never present answers as legal advice.",
@@ -86,10 +91,10 @@ To use the project's existing search but the server's model, set
 - Add `accessCheckUrl` so that earlier answers stay usable while their sources stay readable.
 - The contract is in [docs/SECURITY.md §4](docs/SECURITY.md#4-upstream-delegation-contract-http-rag-and-http-provider).
 
-See [examples/projects.adapters.example.json](examples/projects.adapters.example.json) for Digital Twin, Law Agent,
-VIP, Meeting Agent and server-to-server entries. [examples/fastapi-adapter/main.py](examples/fastapi-adapter/main.py)
-is a minimal FastAPI service with both endpoints. Field names in the examples are placeholders: check them against
-each project's real API.
+See [examples/projects.adapters.example.json](examples/projects.adapters.example.json) for fictional example hosts (local models + own search, an existing FastAPI backend, a 1.x backend, an OpenAI-compatible gateway, and a
+server-to-server host). [examples/fastapi-adapter/main.py](examples/fastapi-adapter/main.py) is a minimal FastAPI
+example service with both endpoints; `npm run test:examples` runs the adapters against it. Field names in the
+examples are placeholders: a real application's API decides them.
 
 ### Option C: speak the v2 protocol directly
 
@@ -121,7 +126,7 @@ import { ChatWidget, ChatPanel } from "@triple-h/chatbot/react";
 
 <ChatWidget
   baseUrl={import.meta.env.VITE_CHATBOT_API}
-  projectId="law-agent"
+  projectId="your-project"
   // a short-lived user token from YOUR sign-in; forceRefresh=true means "the last one was rejected"
   getToken={({ forceRefresh }) => auth.getAccessToken({ audience: "triple-h-chatbot", forceRefresh })}
   onAuthRequired={() => auth.showSignIn()}
@@ -150,7 +155,7 @@ page CSS cannot break it.
 ```ts
 import { ChatClient, applyToken, newId } from "@triple-h/chatbot/client";
 
-const client = new ChatClient({ baseUrl, projectId: "law-agent", getToken });
+const client = new ChatClient({ baseUrl, projectId: "your-project", getToken });
 const { id: cid } = await client.createConversation("Memo review", newId()); // idempotent creation
 const view = client.watch(cid, {
   onEvent: (e) => {
