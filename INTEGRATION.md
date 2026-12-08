@@ -1,5 +1,10 @@
 # Integration guide — `@triple-h/chatbot` 2.x
 
+The module is an independent product. This guide shows how an application plugs in; the full list of what an
+application must supply is in [docs/CONSUMER_CONTRACT.md](docs/CONSUMER_CONTRACT.md). The demo projects in
+`packages/server/projects.json` (`example-workspace`, `example-docs`, `example-records`, `example-meetings`) are
+FICTIONAL host applications.
+
 Adding the chatbot to a project takes four steps. Choose the step 2 option that matches what the project has today.
 
 ## 1. Register the project
@@ -8,8 +13,8 @@ Add an entry to `packages/server/projects.json`, or to your own file named by `C
 
 ```json
 {
-  "id": "law-agent",
-  "name": "Law Agent",
+  "id": "your-project",
+  "name": "Your application",
   "greeting": { "en": "Ask me about your documents.", "ko": "문서에 대해 물어보세요." },
   "suggestions": ["Summarise the latest memo"],
   "systemPrompt": "You are the research assistant inside {project}. Never present answers as legal advice.",
@@ -17,20 +22,33 @@ Add an entry to `packages/server/projects.json`, or to your own file named by `C
   "provider": { "kind": "mock" },
   "rag": { "kind": "builtin", "topK": 4 },
   "attachments": { "enabled": true, "allowedTypes": ["text/plain", "application/pdf"] },
-  "auth": { "kind": "none" },
+  "auth": {
+    "kind": "verified",
+    "tenant": "acme",
+    "jwt": { "issuer": "https://login.example.com/", "audience": "triple-h-chatbot", "algorithms": ["RS256"], "jwksUrl": "https://login.example.com/.well-known/jwks.json" }
+  },
+  "knowledge": { "ingestRoles": ["contributor", "admin"], "publishRoles": ["admin"] },
   "historyMessages": 12,
   "rateLimitPerMinute": 60
 }
 ```
 
-- **`id`:** lowercase letters, digits and dashes. Browsers send it in the URL. It is not secret.
+- **`id`:** lowercase letters, digits and dashes. Browsers send it in the URL. It is not secret and it is not proof
+  of membership.
 - **`allowedOrigins`:** the exact page origins allowed to call this project. `"*"` is refused. Requests from any
-  other origin get `403`. Server-to-server calls send no `Origin` header and are not affected.
-- **`auth`:** `{ "kind": "bearer", "tokens": "env:MY_TOKENS" }` makes every request carry
-  `Authorization: Bearer <token>`. `MY_TOKENS` is a comma-separated list. Use it for server-to-server access.
-- **Secrets:** any value written as `"env:NAME"` is read from the server's environment when a request is made. Never
-  write keys into the file.
-- **`allowBrowserIngest`:** `POST /documents` is server-to-server only unless this is `true`.
+  other origin get `403`. Server-to-server calls send no `Origin` header and are not affected. Origins are not
+  identity.
+- **`auth` (required):**
+  - `verified` with `jwt` for end users, and/or `services` for your backend (server-to-server, optional
+    delegation);
+  - `{ "kind": "demo" }` for local development demos only.
+  - See [docs/SECURITY.md](docs/SECURITY.md).
+- **`knowledge`:** the roles that may add documents, publish them project-wide, or manage others' project-wide
+  documents.
+- **Secrets:** any value written as `"env:NAME"` or `"file:path"` is read from the server's environment or a mounted
+  file. Never write keys into the file.
+- **`allowBrowserIngest`:** browsers may manage documents only when this is `true`; otherwise it is
+  server-to-server only.
 
 The server validates the file at start and exits with a clear message if anything is wrong.
 
@@ -44,11 +62,13 @@ Use `"provider": { "kind": "ollama" | "openai-compatible" | "mock" }` and `"rag"
 
   ```bash
   curl -X POST http://127.0.0.1:4311/v1/projects/law-agent/documents \
-    -H 'content-type: application/json' \
-    -d '{"sourceId":"memo-12","title":"Lease memo","text":"…"}'
+    -H 'content-type: application/json' -H "authorization: Bearer $CONNECTOR_KEY" \
+    -d '{"sourceId":"memo-12","title":"Lease memo","text":"…","visibility":"restricted","groups":["legal"]}'
   ```
 
-- Re-sending the same `sourceId` replaces that document.
+- **Visibility.** New documents are `private` unless `visibility` says otherwise and the caller may share.
+- **Replacing.** Re-sending the same `sourceId` replaces the caller's own document only. Another user or connector
+  with the same `sourceId` gets a separate document.
 
 ### Option B: keep the project's existing backend (FastAPI or anything HTTP)
 
@@ -65,10 +85,16 @@ the answer into v2 stream events.
 To use the project's existing search but the server's model, set
 `"rag": { "kind": "http", "url": …, "resultsPath": …, "map": { … } }`. Its results become numbered citations.
 
-See [examples/projects.adapters.example.json](examples/projects.adapters.example.json) for Digital Twin, Law Agent,
-VIP, Meeting Agent and server-to-server entries. [examples/fastapi-adapter/main.py](examples/fastapi-adapter/main.py)
-is a minimal FastAPI service with both endpoints. Field names in the examples are placeholders: check them against
-each project's real API.
+**Verified projects** add `identity` to each HTTP adapter.
+- The upstream receives a short-lived assertion signed by the chatbot server (never the user's own token). It must
+  verify the assertion and filter by its own permissions before ranking.
+- Add `accessCheckUrl` so that earlier answers stay usable while their sources stay readable.
+- The contract is in [docs/SECURITY.md §4](docs/SECURITY.md#4-upstream-delegation-contract-http-rag-and-http-provider).
+
+See [examples/projects.adapters.example.json](examples/projects.adapters.example.json) for fictional example hosts (local models + own search, an existing FastAPI backend, a 1.x backend, an OpenAI-compatible gateway, and a
+server-to-server host). [examples/fastapi-adapter/main.py](examples/fastapi-adapter/main.py) is a minimal FastAPI
+example service with both endpoints; `npm run test:examples` runs the adapters against it. Field names in the
+examples are placeholders: a real application's API decides them.
 
 ### Option C: speak the v2 protocol directly
 
@@ -100,8 +126,10 @@ import { ChatWidget, ChatPanel } from "@triple-h/chatbot/react";
 
 <ChatWidget
   baseUrl={import.meta.env.VITE_CHATBOT_API}
-  projectId="law-agent"
-  userId={user.id}
+  projectId="your-project"
+  // a short-lived user token from YOUR sign-in; forceRefresh=true means "the last one was rejected"
+  getToken={({ forceRefresh }) => auth.getAccessToken({ audience: "triple-h-chatbot", forceRefresh })}
+  onAuthRequired={() => auth.showSignIn()}
   language="ko"
   onAction={(a) => (a.type === "navigate" && !a.external ? (router.push(a.to), true) : false)}
   commands={{ open_settings: () => router.push("/settings") }}
@@ -118,17 +146,58 @@ import { ChatWidget, ChatPanel } from "@triple-h/chatbot/react";
 the page's static files, then follow [examples/embed.html](examples/embed.html). It renders inside a Shadow DOM, so
 page CSS cannot break it.
 
-**Headless:** `ChatClient` from `@triple-h/chatbot/client`. See
-[examples/headless-node.mjs](examples/headless-node.mjs).
+**Headless:** `ChatClient` from `@triple-h/chatbot/client`. Two styles:
+
+- one question, one streamed answer: `client.stream(…)` — [examples/headless-node.mjs](examples/headless-node.mjs);
+- the message queue (several messages, answered in order by the server, even after the script exits):
+  [examples/headless-queue.mjs](examples/headless-queue.mjs).
+
+```ts
+import { ChatClient, applyToken, newId } from "@triple-h/chatbot/client";
+
+const client = new ChatClient({ baseUrl, projectId: "your-project", getToken });
+const { id: cid } = await client.createConversation("Memo review", newId()); // idempotent creation
+const view = client.watch(cid, {
+  onEvent: (e) => {
+    if (e.event === "snapshot") renderQueue(e.data);                       // authoritative state
+    if (e.event === "run.token") text = applyToken(text, e.data.offset, e.data.delta) ?? text; // never twice
+  },
+  onAuthRequired: () => showSignIn(),                                       // then watch() again
+});
+// one key per message, generated once: a retry with the same key never creates a second answer
+await client.submit(cid, { clientSubmissionId: newId(), message: "Summarise the memo" });
+await client.submit(cid, { clientSubmissionId: newId(), message: "And the risks?" });
+// controls: stopQueue, resumeQueue, retryQueued, skipQueued, editQueued, removeQueued, clearQueue
+view.close(); // only stops watching; the server keeps answering
+```
 
 **Installing the package in another repository:** while it is not published to a registry, either:
 - add it as a workspace or `file:` dependency on `…/chatbot-module/packages/chatbot` and run its build; or
 - run `npm pack -w @triple-h/chatbot` and install the `.tgz` it produces.
 
-## Users
+## Users and sign-in
 
-The host page passes `userId`, which is sent as the `x-chatbot-user` header. Conversations, messages and attachments
-are separated per project and per user. This header **identifies** the user; it does not **authenticate** them.
+- **Verified projects.** The client calls `getToken` before each request and sends `Authorization: Bearer …`.
+  - React: `getToken` prop. Headless: `new ChatClient({ getToken })`. Embed: `mount({ getToken })`, or
+    `data-token-function="myFn"` naming a global function.
+  - After a 401 the panel shows **Reconnect**; it never re-sends a chat message by itself.
+  - Conversations, messages, attachments and private documents are separated per tenant, project and verified
+    user.
+- **Server-rendered hosts.** These can instead call the API from their backend with a service key and
+  `x-chatbot-on-behalf-of`.
+- **Demo projects** (development only). The page passes `userId`, which is sent as the unverified `x-chatbot-user`
+  header and labelled "Demo identity" in the UI.
+- **Typing while an answer streams (2.2).** Users may keep sending while an answer is generated. The **server**
+  keeps the messages in order and answers them one at a time, even if the tab closes. The panel lists them with
+  their position and lets the user edit or remove a waiting message, Clear, Stop and Resume, and Retry or Skip after
+  a failure. Stop and failures pause the conversation until the user decides; nothing is repeated on its own.
+  Tabs of the same user and conversation show the same state. See
+  [docs/PROTOCOL.md](docs/PROTOCOL.md#message-queue-22).
+  - `queue.maxPending` in the project config sets the limit (1–100, default 10).
+  - With token sign-in, pass `userId` as well if you want each user's last conversation remembered separately in
+    the browser (`persistConversation`, default on). It is only a storage key; the server identifies the user from
+    the token.
+
 Read [docs/SECURITY.md](docs/SECURITY.md) before exposing the API beyond loopback.
 
 ## Legacy 1.x hosts

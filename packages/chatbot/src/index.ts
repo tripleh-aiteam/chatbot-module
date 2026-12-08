@@ -11,14 +11,14 @@
  *
  * v2 quick start:
  *   import { ChatWidget } from "@triple-h/chatbot/react";
- *   <ChatWidget baseUrl="http://127.0.0.1:4311" projectId="digital-twin" />
+ *   <ChatWidget baseUrl="http://127.0.0.1:4311" projectId="example-workspace" />
  *
  * Legacy 1.x (same props; generated-code "script" actions removed in 2.0.0):
  *   import { ChatbotOverlay } from "@triple-h/chatbot";
  *   <ChatbotOverlay config={agentConfig} />
  */
 
-export const MODULE_VERSION = "2.0.0";
+export const MODULE_VERSION = "2.3.0";
 /** v2 protocol backends, plus legacy 1.x `/chatbot/*` backends through ChatbotOverlay. */
 export const COMPATIBLE_BACKEND_VERSIONS = ["2.x", "1.x (legacy ChatbotOverlay only)"];
 

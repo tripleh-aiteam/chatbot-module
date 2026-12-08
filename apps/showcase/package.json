@@ -1,6 +1,6 @@
 {
   "name": "@triple-h/chatbot-showcase",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@triple-h/chatbot": "2.0.0",
+    "@triple-h/chatbot": "2.3.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

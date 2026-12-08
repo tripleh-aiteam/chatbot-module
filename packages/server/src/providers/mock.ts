@@ -2,21 +2,44 @@
  * Deterministic mock provider: no network, no API key, same input -> same output.
  * Used for local development, the showcase, and automated tests. Its replies say clearly that no model was called.
  */
-import type { ChatProvider, ProviderChunk, ProviderInput } from "./types.js";
+import { WITHHELD_ANSWER } from "../history.js";
+import { ProviderError, type ChatProvider, type ProviderChunk, type ProviderInput } from "./types.js";
 
 export class MockProvider implements ChatProvider {
   readonly kind = "mock";
   readonly model = "mock-1";
 
-  constructor(private readonly delayMs = 15) {}
+  private readonly failedOnce = new Set<string>();
+
+  /** `faults` enables development-only fault injection (see ProviderConfig "mock"); assertAuthPolicy refuses it in production. */
+  constructor(
+    private readonly delayMs = 15,
+    private readonly faults = false,
+  ) {}
 
   async *stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk> {
     const reply = mockReply(input);
-    for (const piece of chunk(reply)) {
+    const q = input.query;
+    const slow = this.faults && q.includes("[slow]");
+    // [hold]: after the first piece, wait 25 s (longer than the review page's 20-second token) so auth expiry can be seen
+    const hold = this.faults && q.includes("[hold]");
+    const onceKey = `${input.conversationId}|${q}`;
+    const fail = this.faults && (q.includes("[fail]") || (q.includes("[fail-once]") && !this.failedOnce.has(onceKey)));
+    const pieces = chunk(reply);
+    for (let i = 0; i < pieces.length; i++) {
       if (signal.aborted) return;
-      if (this.delayMs > 0) await sleep(this.delayMs, signal);
+      const delay = slow ? Math.max(this.delayMs, 120) : this.delayMs;
+      if (delay > 0) await sleep(delay, signal);
       if (signal.aborted) return;
-      yield { type: "text", delta: piece };
+      if (fail && i === Math.min(4, pieces.length - 1)) {
+        if (q.includes("[fail-once]")) this.failedOnce.add(onceKey);
+        throw new ProviderError("injected failure (development fault injection)", "injected_failure", true);
+      }
+      yield { type: "text", delta: pieces[i] };
+      if (hold && i === 0) {
+        await sleep(25_000, signal);
+        if (signal.aborted) return;
+      }
     }
     for (const action of mockActions(input)) yield { type: "action", action };
     yield { type: "usage", inputTokens: countWords(input.messages.map((m) => m.content).join(" ")), outputTokens: countWords(reply) };
@@ -41,6 +64,16 @@ export function mockReply(input: ProviderInput): string {
     // a predictable long answer, useful for trying Stop and scrolling
     for (let i = 1; i <= 8; i++) lines.push(ko ? `${i}. 긴 답변을 시험하기 위한 고정된 문장입니다.` : `${i}. This is a fixed sentence that makes the answer long enough to try Stop and scrolling.`);
   }
+  const earlier = input.history.filter((m) => m.role === "assistant");
+  if (earlier.length) {
+    // Reports what the model was given, without repeating it: lets reviewers see history protection work.
+    const withheld = earlier.filter((m) => m.content === WITHHELD_ANSWER).length;
+    lines.push(
+      ko
+        ? `(이전 답변 ${earlier.length}개가 모델에 전달되었습니다. 그중 ${withheld}개는 더 이상 접근할 수 없는 출처 때문에 가려졌습니다.)`
+        : `(Earlier answers sent to the model: ${earlier.length}; withheld because a source is no longer available: ${withheld}.)`,
+    );
+  }
   lines.push(ko ? "(결정적 모의 공급자: 실제 모델을 호출하지 않았습니다.)" : "(Deterministic mock provider: no model was called.)");
   return lines.join("\n");
 }
@@ -49,6 +82,9 @@ function mockActions(input: ProviderInput): unknown[] {
   const out: unknown[] = [];
   const open = /\bopen\s+(\/[\w\-/]*)/i.exec(input.query);
   if (open) out.push({ type: "navigate", to: open[1], label: `Open ${open[1]}` });
+  // "run command NAME": a ui_command button, so host apps can try their registered commands (runs only on click)
+  const run = /\brun command ([a-z][a-z0-9_]{0,63})\b/i.exec(input.query);
+  if (run) out.push({ type: "ui_command", command: run[1].toLowerCase(), label: `Run ${run[1].toLowerCase()}` });
   if (/\bhelp\b|도움/i.test(input.query) && input.project.suggestions?.length) {
     out.push({ type: "suggest_replies", replies: input.project.suggestions.slice(0, 3) });
   }

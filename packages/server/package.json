@@ -1,28 +1,50 @@
 {
   "name": "@triple-h/chatbot-server",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "private": true,
   "description": "Reference backend for @triple-h/chatbot: Fastify + PostgreSQL/pgvector, provider adapters (mock, Ollama, OpenAI-compatible, HTTP adapters to existing project backends), RAG and local-disk attachments.",
   "type": "module",
-  "main": "dist/main.js",
+  "bin": {
+    "chatbot-server": "dist/cli.js"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "projects.example.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
   "scripts": {
     "dev": "tsx watch --conditions=source src/main.ts",
-    "start": "node dist/main.js",
-    "build": "tsc -p tsconfig.build.json && node -e \"require('fs').cpSync('src/db/migrations','dist/db/migrations',{recursive:true})\"",
+    "start": "node dist/cli.js start",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json && node -e \"require('fs').cpSync('src/db/migrations','dist/db/migrations',{recursive:true})\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build",
     "db:migrate": "tsx --conditions=source src/db/migrate.ts",
-    "db:seed": "tsx --conditions=source src/db/seed.ts"
+    "db:seed": "tsx --conditions=source src/db/seed.ts",
+    "db:classify": "tsx --conditions=source src/db/classify.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/multipart": "^10.1.9",
-    "@triple-h/chatbot": "2.0.0",
+    "@triple-h/chatbot": "2.3.0",
     "fastify": "^5.12.8",
+    "jose": "^6.3.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tripleh-aiteam/chatbot-module.git",
+    "directory": "packages/server"
+  }
 }

@@ -1,0 +1,13 @@
+{
+  "$comment": "Checks that the package's type declarations resolve with Node's own module resolution (NodeNext), not only with bundlers.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "skipLibCheck": false,
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "files": ["types-check.ts"]
+}

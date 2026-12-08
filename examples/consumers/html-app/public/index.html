@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>External plain-HTML host (fictional)</title>
+    <style>
+      /* Deliberately hostile host styles: the widget renders in a Shadow DOM and must not be broken by them. */
+      body { font: 28px/3 "Comic Sans MS", cursive; color: #c00; letter-spacing: 3px; text-transform: uppercase; background: #fffbe6; }
+      * { box-sizing: content-box; }
+      div { border: 3px dashed #c00; padding: 12px; }
+      button { display: none !important; }
+      p, span, input, textarea { font-size: 40px !important; color: magenta !important; }
+      #host-controls button { display: inline-block !important; }
+    </style>
+  </head>
+  <body>
+    <h1>Example host (plain HTML, fictional)</h1>
+    <p>Route: <code id="host-route">/</code> · Help opened: <code id="host-help">0</code></p>
+    <section id="host-controls"><button id="unmount" type="button">Remove chat</button></section>
+
+    <script src="/vendor/chatbot-embed.js"></script>
+    <script>
+      // The host's own sign-in decides who the user is; a FICTIONAL local sign-in service plays that part here.
+      const IDP = "http://127.0.0.1:4513";
+      async function getChatbotToken({ forceRefresh }) {
+        const r = await fetch(IDP + "/token?user=bob");
+        return r.ok ? (await r.json()).token : null;
+      }
+      let helpOpened = 0;
+      const handle = window.TripleHChatbot.mount({
+        baseUrl: "http://127.0.0.1:4511",
+        projectId: "external-demo",
+        getToken: getChatbotToken,
+        mode: "widget",
+        title: "Help (embed)",
+        primaryColor: "#7C3AED",
+        onAction(action) {
+          if (action.type === "navigate" && !action.external) {
+            document.getElementById("host-route").textContent = action.to;
+            return true;
+          }
+          return false;
+        },
+        commands: {
+          refresh_dashboard() {
+            document.getElementById("host-help").textContent = String(++helpOpened);
+          },
+        },
+      });
+      document.getElementById("unmount").addEventListener("click", () => handle.unmount());
+    </script>
+  </body>
+</html>

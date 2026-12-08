@@ -1,3 +1,278 @@
+# Migration guide
+
+- [2.2 -> 2.3: conversation export, deletion and retention](#22---23-conversation-export-deletion-and-retention)
+- [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
+- [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
+- [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.2 -> 2.3: conversation export, deletion and retention
+
+2.3 adds export (JSON and Markdown), owner deletion, reliable file clean-up, an opt-in retention policy and a
+deletion ledger for restores. Full semantics are in [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md). Nothing is
+deleted automatically after the upgrade: retention needs a policy in `projects.json` **and** an explicit operator
+activation.
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration
+   `005_data_lifecycle.sql`:
+   - adds `conversation_deletions` (the ledger: ids, times and reason, no content), `cleanup_jobs` (the file clean-up
+     outbox), `retention_activations` and `retention_runs`;
+   - adds indexes for retention and attachment links (`conversations(project_id, updated_at)`,
+     `attachments(project_id, created_at)`, and GIN on `messages.attachment_ids` and `queue_items.attachment_ids`).
+   No existing row is changed.
+3. **Start the API.** It refuses to start while a migration is pending. The clean-up worker starts with it, and so
+   does the retention schedule, which does nothing until a policy is activated.
+4. **Update the clients** to `@triple-h/chatbot` 2.3.0 for the Export and Delete controls. Older clients keep
+   working, but they do not know `conversation.deleted`. A 2.2 client watching a conversation that is deleted
+   elsewhere reconnects, gets `404`, and shows its usual "not found" handling.
+
+### Behaviour changes callers can see
+
+- New endpoints: `GET …/conversations/:cid/export` and `DELETE …/conversations/:cid` ([PROTOCOL](docs/PROTOCOL.md#export-and-deletion-23)).
+- New event `conversation.deleted` on `GET …/events`. The stream ends after it.
+- `conversations.updatedAt` now means **last meaningful activity**. It moves on submit, edit, answer start and
+  answer finish, not on reads, polling or exports. Retention measures age from it.
+- Submitting to, or editing in, a conversation that was deleted at the same moment returns `404` instead of a
+  database error.
+- CORS exposes `content-disposition`, so browsers can read the export file name.
+- `ChatPanel` shows a **Conversation ▾** menu (Export JSON, Export Markdown, Delete conversation…). Hide it with
+  `conversationControls={false}` (React) or `conversationControls: false` (embed). Pass `onExport` to handle the file
+  yourself instead of the browser download.
+
+### Optional: retention
+
+1. Add a `retention` block to a project ([DATA_LIFECYCLE §5](docs/DATA_LIFECYCLE.md#5-retention)). `enabled` must be
+   an explicit boolean.
+2. `chatbot-server retention plan --project <id>`: read the TOTAL.
+3. `chatbot-server retention activate --project <id> --confirm <TOTAL>`.
+4. Optional: `CHATBOT_RETENTION_INTERVAL_MINUTES` (default 60; `0` = run only from the command line).
+
+Changing the policy later stops automatic deletion (`policy_changed`) until you plan and activate it again.
+
+### Before any restore from backup
+
+Export the deletion ledger first (`chatbot-server deletions export --out ledger.json`). After restoring, run
+`chatbot-server deletions reapply --in ledger.json` before users are let in
+([DATA_LIFECYCLE §7](docs/DATA_LIFECYCLE.md#7-restore-without-resurrection)).
+
+### Custom storage implementations
+
+`Storage` has a new required member, `lifecycle: LifecycleStore` (`packages/server/src/lifecycle/types.ts`).
+`createPostgresStorage` and `createMemoryStorage` provide it. A custom `Storage` must implement it, or reuse one of
+those. The contract is:
+
+- deletion is one atomic step: the ledger entry and the clean-up jobs commit with the data;
+- late queue writes fail after deletion;
+- attachment ownership comes from stored links only.
+
+The race tests in `packages/server/test/lifecycle.test.ts` are the reference.
+
+### Memory mode
+
+Export and delete work the same way. The ledger, the clean-up jobs and retention activations live only in process
+memory, and the lifecycle command-line tools need PostgreSQL.
+
+## 2.1 -> 2.2: server-side message queue
+
+In 2.1 the queue lived in the browser tab: closing the tab lost it, and Stop and failures were decided by the
+client. In 2.2 the server owns it (see [docs/PROTOCOL.md](docs/PROTOCOL.md#message-queue-22)). Nothing changes for
+identity or document permissions.
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API** (Ctrl+C / SIGTERM). This is a 2.1 server, so it has no queue yet; nothing is lost.
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `003_message_queue.sql`:
+   - adds the tables `conversation_queues`, `queue_items` and `queue_runs`;
+   - adds `conversations.client_request_id` (idempotent conversation creation);
+   - widens the message status check to `complete`, `streaming`, `cancelled`, `interrupted` and `error`.
+   Existing messages keep their status; no existing row is rewritten.
+   Migration `004_message_actions.sql` adds `messages.actions` (the sanitized actions of a completed answer, so a
+   reload or another tab shows the same buttons). Nullable; existing rows are untouched.
+3. **Start the API.** It refuses to start while a migration is pending, and never falls back to memory.
+4. **Update the clients** to `@triple-h/chatbot` 2.2.0 (the `useChat`, `ChatPanel`, `ChatWidget` and embed all use
+   the queue). Older clients keep working through `/chat` and `/chat/stream`, which now go through the queue.
+
+### Behaviour changes callers can see
+
+- `/chat/stream` emits `queued` before `start`. Closing the stream **no longer stops** the answer; call
+  `POST …/queue/stop` to stop it.
+- `/chat` and `/chat/stream` answer `409 conversation_paused` while a conversation is paused (after Stop, a failure,
+  an expired sign-in or a restart). Resume, Retry or Skip it first.
+- Answers are created as `streaming`, not `interrupted`; `cancelled` is a new final status.
+- `useChat`: `send()` returns a promise of `SendResult`; `stop`, `reset`, `dequeue` and `clearQueue` are async;
+  new `resume`, `retry`, `skip`, `editQueued`, `queueState`, `pauseReason`, `attention`, `connection`, `notice`.
+  The `stream` option is ignored. `ChatTurn.status` adds `interrupted`.
+- `ChatClient`: new `submit`, `queue`, `watch`, `editQueued`, `removeQueued`, `clearQueue`, `stopQueue`,
+  `resumeQueue`, `retryQueued`, `skipQueued`, plus `applyToken` and `newId`.
+
+### Restart behaviour
+
+| What was happening | After a graceful stop (SIGTERM / Ctrl+C) | After a crash or kill |
+|---|---|---|
+| Messages waiting | still `queued`; answered after the restart, in order | same |
+| An answer in progress | `interrupted` (`server_shutdown`); conversation paused `recovery` | after the 30 s lease: `interrupted` + `recovery` if the model had been called, otherwise put back in the queue |
+| A paused conversation | stays paused | stays paused |
+
+An interrupted answer is never regenerated on its own: the user (or an operator) chooses Retry or Skip.
+
+### Recovery commands (operator)
+
+Through the API, as the conversation's owner (`$BASE` = `…/v1/projects/<project>/conversations/<cid>`):
+
+```bash
+curl -s  "$BASE/queue" -H "authorization: Bearer $TOKEN"                                   # state, pending, attention
+curl -sX POST "$BASE/queue/items/<itemId>/retry" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"version":N}'
+curl -sX POST "$BASE/queue/items/<itemId>/skip"  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"version":N}'
+curl -sX POST "$BASE/queue/resume" -H "authorization: Bearer $TOKEN"
+```
+
+Read-only inspection in PostgreSQL (`psql "$DATABASE_URL"`):
+
+```sql
+-- paused conversations and why
+SELECT conversation_id, project_id, owner_subject, pause_reason, updated_at FROM conversation_queues WHERE state = 'paused';
+-- running answers and their leases (an expired lease is recovered automatically within one tick)
+SELECT id, conversation_id, worker_id, lease_until, provider_started FROM queue_runs WHERE state = 'running';
+-- items waiting for a decision
+SELECT id, conversation_id, state, attempts, error_code FROM queue_items WHERE decision_pending;
+```
+
+Do not edit these tables by hand while the API runs; use the endpoints, which keep versions, order and fencing
+consistent.
+
+### Demo projects renamed
+
+The development demo projects in `packages/server/projects.json` are now clearly fictional example hosts:
+`digital-twin` → `example-workspace`, `law-agent` → `example-docs`, `lrt` → `example-records`, `meeting-agent` →
+`example-meetings`. The adapter examples were renamed the same way. A dev database seeded by 2.1 keeps the old
+fictional rows under the old ids; nothing reads them. Run `npm run db:seed` to load the fixtures under the new ids.
+
+### Memory mode
+
+`CHATBOT_STORAGE=memory` has the same queue rules but nothing survives a restart. The UI badge and
+`QueueSnapshot.durable: false` say so.
+
+## 2.0 -> 2.1: verified identity and document permissions
+
+2.1 closes four gaps in 2.0:
+- users were identified only by an unverified header;
+- every document was readable by everyone in the project;
+- one user could overwrite another user's document by reusing its source id;
+- HTTP adapters did not tell the upstream who was asking.
+
+The server fails closed until each project says how its users are identified.
+
+### Step 1: give every project an `auth` block (the server will not start without it)
+
+Use one of these two shapes:
+
+```jsonc
+// development demo only (needs CHATBOT_ENV=development and CHATBOT_ALLOW_DEMO_AUTH=true)
+"auth": { "kind": "demo" }
+
+// anything shared or deployed
+"auth": {
+  "kind": "verified",
+  "tenant": "acme",                         // optional: fixes the tenant
+  "jwt": {
+    "issuer": "https://login.example.com/",
+    "audience": "triple-h-chatbot",
+    "algorithms": ["RS256"],                // asymmetric only; required
+    "jwksUrl": "https://login.example.com/.well-known/jwks.json"
+  },
+  "services": [                             // optional: your backend calling server-to-server
+    { "id": "host-backend", "keys": "env:HOST_BACKEND_CHATBOT_KEY", "allowDelegation": true, "delegatedRoles": ["contributor"] }
+  ]
+}
+```
+
+The 2.0 kinds are refused with an error that points here:
+
+| 2.0 | 2.1 replacement |
+|---|---|
+| `"auth": { "kind": "none" }` | `{ "kind": "demo" }` for local demos only |
+| `"auth": { "kind": "bearer", "tokens": [...] }` | `services` (a project-scoped server-to-server key) or `jwt` for end users |
+
+Tokens must carry `sub` and `exp`, and must list the project in `chatbot_projects` (claim names are configurable
+under `jwt.claims`). See [examples/projects.adapters.example.json](examples/projects.adapters.example.json).
+
+### Step 2: set the environment explicitly
+
+- `CHATBOT_ENV` now defaults to **production**.
+- On a development machine, add `CHATBOT_ENV=development` and `CHATBOT_ALLOW_DEMO_AUTH=true` to `.env` (see
+  [.env.example](.env.example)). `npm run dev` sets both when they are missing and prints that it did.
+- In production, leave both unset and have no demo projects.
+
+### Step 3: run the database migration
+
+`npm run db:migrate` applies `002_identity_permissions.sql`. It is conservative by design:
+
+| Existing data | After 002 |
+|---|---|
+| conversations and attachments | moved to the subject `legacy-unverified:<old header>`: kept in the database, but no verified user can read them (a token's `sub` could equal an old header value) |
+| the 7 fictional demo fixtures shipped in 2.0.0 (listed by id in the migration) | tenant `demo`, project-visible |
+| every other document | `unclassified`: never retrieved, cited or opened |
+| assistant answers with citations | provenance `unknown`: kept and shown, but withheld from future model input |
+
+Test before production: `npm run verify` runs migration 002 on a fresh copy of a 2.0 schema with sample rows and
+checks every row above.
+
+### Step 4: classify legacy documents (operator)
+
+```bash
+npm run db:classify -- --list                       # what is unclassified
+npm run db:classify -- --id <uuid> --tenant acme --visibility private --owner alice
+npm run db:classify -- --id <uuid> --tenant acme --visibility restricted --owner alice --users bob --groups team-orion
+npm run db:classify -- --id <uuid> --tenant acme --visibility project
+```
+
+- Nothing is classified automatically.
+- Classify only what you can prove from the source system's own permissions, and keep the command output as your
+  change record.
+- Re-ingesting from the source system as the right owner is an alternative.
+
+### Step 5: give clients a token callback
+
+| Client | 2.0 | 2.1 |
+|---|---|---|
+| React `ChatPanel` / `ChatWidget` / `useChat` | `userId="…"` | `getToken={({ forceRefresh }) => mySession.chatbotToken(forceRefresh)}`, plus optionally `onAuthRequired` |
+| headless `ChatClient` | `userId` | `getToken` (same signature) |
+| embed `mount()` | `userId` | `getToken`, or `data-token-function="myGlobalFn"` for auto-mount |
+
+- **`userId` is now demo-only.** With `getToken`, the `x-chatbot-user` header is not sent; for verified projects
+  the server ignores it anyway.
+- **Token lifetime.** The token is a short-lived user JWT from your own sign-in; 5–15 minutes is typical.
+- **After a 401** the panel shows "Reconnect":
+  - nothing is re-sent automatically;
+  - the text that was not sent goes back into the input;
+  - queued messages wait.
+
+### Step 6: HTTP adapters of verified projects
+
+Each `rag.kind = "http"` / `provider.kind = "http"` of a verified project needs `identity`:
+- `{ "mode": "signed-assertion", "audience": "…", "alg": "ES256", "signingKey": "file:…" }`, plus the upstream
+  changes in [docs/SECURITY.md §4](docs/SECURITY.md#4-upstream-delegation-contract-http-rag-and-http-provider);
+- or an explicit `{ "mode": "none" }` for upstreams without per-user data.
+
+Add `rag.accessCheckUrl` to keep earlier answers usable while their sources stay readable.
+
+### API changes for direct callers
+
+- 401 (sign in again) and 403 (not allowed) are now separate. Records you may not read return 404 (existence is
+  not revealed).
+- **New endpoints:**
+  - `GET /v1/projects/:id/me`;
+  - `GET`, `PATCH /access` and `DELETE` on `/documents/:docId`;
+  - `GET /documents`.
+- **`POST /documents`** answers with `DocumentInfo`, and new documents are private unless `visibility` says
+  otherwise and the caller may share.
+- **`/v1/health`** has `auth { environment, demoProjects }`; `ProjectInfo` has `auth { mode }`.
+- **Citations** gain `documentId` and `available`.
+
+---
+
 # Migrating from 1.x to 2.0
 
 2.0.0 is a major version. Most 1.x hosts need only the first two steps.

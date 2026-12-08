@@ -1,0 +1,219 @@
+{
+  "$comment": "LOCAL REVIEW projects (development only). Verified sign-in with FICTIONAL keys from `npm run auth:dev-setup` (gitignored .data/dev-auth). devOnly: refused when CHATBOT_ENV=production. scripts/dev.mjs loads this file only when those keys exist and sets the env: URLs. rateLimitPerMinute is raised because every fictional review user shares 127.0.0.1 and the review page sends bursts of checks. review-queue uses the mock provider with development-only fault injection (refused in production).",
+  "projects": [
+    {
+      "id": "review",
+      "name": "Review: verified sign-in + document permissions",
+      "description": "Fictional company Acme. Users come from the local development identity provider.",
+      "greeting": {
+        "en": "Signed-in review project. Ask about the Acme handbook (fictional)."
+      },
+      "suggestions": [
+        "What are the office hours?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        },
+        "services": [
+          {
+            "id": "review-host-backend",
+            "keys": "file:.data/dev-auth/service.key",
+            "allowDelegation": true,
+            "delegatedRoles": [
+              "contributor"
+            ],
+            "allowGroups": true
+          }
+        ]
+      },
+      "allowBrowserIngest": true,
+      "provider": {
+        "kind": "mock"
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000
+    },
+    {
+      "id": "review-queue",
+      "name": "Review: message queue (fault injection)",
+      "description": "Fictional users. The mock provider is SLOWER and has development-only fault injection: [slow], [fail], [fail-once], [hold].",
+      "greeting": {
+        "en": "Queue review. Type several messages while one is answered. Add [slow], [fail], [fail-once] or [hold] to a message to inject a development fault."
+      },
+      "suggestions": [
+        "[slow] Tell me about the handbook",
+        "[fail-once] What are the office hours?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      }
+    },
+    {
+      "id": "review-adapter",
+      "name": "Review: upstream search adapter (FAKE upstream)",
+      "description": "Search is delegated to scripts/fake-upstream.mjs, a FAKE stand-in for a project's own search service.",
+      "greeting": {
+        "en": "Adapter review. Answers come from the FAKE upstream, which enforces its own permissions."
+      },
+      "suggestions": [
+        "What is the launch plan?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock"
+      },
+      "rag": {
+        "kind": "http",
+        "url": "env:CHATBOT_REVIEW_UPSTREAM_SEARCH_URL",
+        "accessCheckUrl": "env:CHATBOT_REVIEW_UPSTREAM_ACCESS_URL",
+        "topK": 4,
+        "identity": {
+          "mode": "signed-assertion",
+          "audience": "review-upstream",
+          "alg": "ES256",
+          "signingKey": "file:.data/dev-auth/assertion.private.pem",
+          "ttlSeconds": 60
+        }
+      },
+      "rateLimitPerMinute": 1000
+    },
+    {
+      "id": "review-lifecycle",
+      "name": "Review: conversation export, deletion and retention",
+      "description": "Fictional users and data only. Development-only lifecycle controls: simulated file clean-up failures, back-dating a conversation, and retention dry run / activate / run.",
+      "greeting": {
+        "en": "Lifecycle review. Chat, then use the Conversation menu to export or delete. Add [slow] or [hold] to keep an answer running."
+      },
+      "suggestions": [
+        "[slow] Tell me about the handbook",
+        "What are the office hours?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": true
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      },
+      "retention": {
+        "conversations": {
+          "enabled": true,
+          "maxAgeDays": 30
+        },
+        "unattachedUploads": {
+          "enabled": true,
+          "maxAgeHours": 24
+        }
+      },
+      "devLifecycleControls": true
+    }
+  ]
+}

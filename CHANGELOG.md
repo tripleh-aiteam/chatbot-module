@@ -24,6 +24,185 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.3.0] — 2026-12-08
+
+### Conversation data lifecycle
+
+Export, deletion, reliable file clean-up and opt-in retention. Details: [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md).
+This is a technical description, not a legal compliance certification.
+
+#### Server
+- **Migration `005_data_lifecycle.sql`:**
+  - `conversation_deletions` (ledger: ids, times, reason, owner hash; no content);
+  - `cleanup_jobs` (file clean-up outbox);
+  - `retention_activations` and `retention_runs`;
+  - indexes for retention and attachment links.
+- **Export:** `GET …/conversations/:cid/export?format=json|markdown`.
+  - Owner only; one consistent snapshot.
+  - Safe file name, `no-store`, `nosniff`; `413 export_too_large` above 5,000 messages or 20 MiB.
+  - Inaccessible citations lose their excerpts. Attachments are metadata only. Recorded actions are inert.
+  - No tokens, keys, paths or extracted text.
+- **Deletion:** `DELETE …/conversations/:cid`, owner only. One transaction that:
+  - deletes messages, queue items, runs, the queue row, the conversation, and the attachments no other conversation
+    links;
+  - writes the ledger and the clean-up jobs.
+
+  After it, running answers are aborted (also in other processes), late workers are fenced out, and streams get
+  `conversation.deleted`. Repeats return `alreadyDeleted`. Others always get `404`. Knowledge documents are never
+  deleted.
+- **File clean-up worker:** leased, idempotent, exponential backoff. It records only error codes.
+- **Retention per project** (`retention` in projects.json; explicit `enabled`):
+  - age is measured from the last meaningful activity;
+  - dry run, then **explicit activation** confirmed with the dry-run total; a changed policy stops deleting until it
+    is re-activated;
+  - bounded batches, a cross-process advisory lock, a bounded grace for running answers, run records;
+  - a separate expiry for unlinked uploads;
+  - schedule `CHATBOT_RETENTION_INTERVAL_MINUTES`.
+- **CLI:** `chatbot-server retention plan|activate|run|deactivate`, `cleanup status|run`,
+  `deletions export|reapply` (restore without resurrection).
+- `conversations.updatedAt` is now the activity clock (submit, edit, answer start/finish; never reads).
+- Submitting to a conversation deleted at the same moment returns `404`. CORS exposes `content-disposition`.
+- **Development only:** `devLifecycleControls` (simulated clean-up failures, back-dating, retention controls) is
+  refused unless `CHATBOT_ENV=development`.
+
+#### Client and UI
+- `ChatClient.exportConversation`, `exportConversationJson`, `deleteConversation`. `watch` stops on
+  `conversation.deleted`.
+- `useChat`: `exportConversation`, `deleteConversation`, `lifecycleBusy`. Deletion clears the view, stops the watch,
+  ignores stale callbacks, and tells other tabs.
+- `ChatPanel`: a **Conversation ▾** menu (Export JSON, Export Markdown, Delete conversation…) with a confirmation
+  dialog, busy and disabled states, en/ko text, and `conversationControls` / `onExport` props, also in the embed.
+  **New chat** keeps the old conversation; only Delete removes it.
+
+#### Verification
+- `packages/server/test/lifecycle.test.ts` covers memory and PostgreSQL (isolated database): export content and
+  permissions, deletion and shared attachments, five race scenarios, clean-up retry, retention boundaries and
+  activation, multi-process sweep and clean-up, and restore.
+- React and client tests. Review page `#lifecycle` with its e2e test. External consumers (headless, React 18/19)
+  export and delete from the installed tarballs.
+
+## [2.2.0] — 2026-12-08
+
+### Server-side message queue
+
+Users can keep sending while an answer is generated. The server, not the browser tab, now owns the queue.
+
+#### Server
+- PostgreSQL tables `conversation_queues`, `queue_items`, `queue_runs` (migration `003_message_queue.sql`); memory
+  mode has the same rules, marked non-durable.
+- One running answer per conversation across tabs and processes: atomic claims (`SKIP LOCKED`), a partial unique
+  index, leases with heartbeats and fenced writes. No transaction is held during the model call.
+- Idempotent submissions (`clientSubmissionId`, fingerprinted; reused key with other content → `409`) and
+  idempotent conversation creation (`clientRequestId`).
+- Stop cancels the running answer (partial text kept as `cancelled`) and pauses; Resume is explicit. Failures pause
+  with Retry (a new attempt linked to the previous run) and Skip. Edit and remove only while waiting, with versions.
+- Restart: waiting items survive; an answer lost after the model call is `interrupted` and never regenerated
+  automatically; one lost before the model call is requeued.
+- Identity: each request stores an identity snapshot and a validity window (never a token). An expired window
+  pauses with `auth_required`; starting work (submit, Resume, Retry, Skip) needs an unexpired token, with no clock
+  tolerance. Evidence and attachments are re-checked when an item starts.
+- `GET …/events`: snapshot + `run.*` events with token offsets; `auth_expired` when the token ends. Event streams
+  end cleanly on server shutdown.
+- `/chat` and `/chat/stream` go through the queue (`queued` event first; a disconnect no longer stops the answer;
+  `409 conversation_paused`).
+- Development-only fault injection for the mock provider (`faults`: `[slow]`, `[fail]`, `[fail-once]`, `[hold]`),
+  refused in production.
+
+#### Clients
+- `ChatClient`: `submit` (retries network errors with the same key), `queue`, `watch` (reconnects, resynchronizes
+  from snapshots), `editQueued`, `removeQueued`, `clearQueue`, `stopQueue`, `resumeQueue`, `retryQueued`,
+  `skipQueued`, `applyToken`, `newId`. Network failures of JSON requests are reported as `code: "network"`.
+- `useChat` / `ChatPanel` / `ChatWidget` / embed: server-driven state; queued list with position, edit and remove;
+  pause banner with Resume; Retry and Skip; connection and notice lines; New chat cancels the old conversation's
+  waiting messages on the server and says so if it could not. Late events of a previous conversation or account
+  are ignored. English and Korean text.
+- Reconnect checks with the server (`/me`) that the caller is accepted again; it sends nothing.
+
+#### Installable packages and external consumers
+- `npm run pack:check`: clean builds, `npm pack`, and an inspection of what is inside each tarball.
+- `@triple-h/chatbot-server` has a command line, `chatbot-server start | migrate | seed | classify`, a package
+  README and `projects.example.json`. Installed as a package, relative paths (`.env`, projects file, `file:` keys,
+  attachments) resolve from the current directory or `CHATBOT_BASE_DIR`, never from inside `node_modules`. Inside
+  this repository nothing changes.
+- `npm run external:check`: fictional React 19, React 18, plain-HTML, headless and backend apps outside the
+  repository install only the tarballs and pass browser and headless checks (`examples/consumers`, `e2e-external`).
+- Embed: inherited host-page styles (font size, colour, letter-spacing, text-transform…) no longer leak into the
+  Shadow DOM (`:host { all: initial }`). Found by the external HTML check.
+- `ChatWidget` close button has `data-testid="chatbot-close"`. The mock provider offers a `ui_command` button for
+  "run command NAME" (development and tests).
+- Docs: `docs/QUICKSTART.md`, `docs/PUBLISHING.md`; the checklist now tracks the whole product backlog.
+
+#### Independent product scope
+- The module is built and verified on its own. Demo projects and adapter examples are now clearly FICTIONAL host
+  applications (`example-workspace`, `example-docs`, `example-records`, `example-meetings`, …); no real
+  application's routes or rules remain in shared code, fixtures or examples.
+- Answers keep their sanitized actions (`Message.actions`, migration `004_message_actions.sql`), so reloads and other
+  tabs show the same navigation and tool buttons; actions are re-sanitized when read.
+- Opt-in tests: `npm run test:live` (real local models through Ollama: chat + embeddings, through the queue and the
+  built-in knowledge) and `npm run test:examples` (the HTTP adapters against the example FastAPI service).
+- `docs/CONSUMER_CONTRACT.md`: what an application must supply, and the two verification levels.
+
+#### Review and docs
+- `review.html#queue`: 12 automated scenarios and manual steps; project `review-queue` (fictional users).
+- `examples/headless-queue.mjs`; PROTOCOL, ARCHITECTURE, SECURITY, MIGRATION (2.1 → 2.2), INTEGRATION updated.
+
+## [2.1.0] — 2026-12-08
+
+### Verified identity and permission-aware knowledge
+
+The server fails closed until a project declares its auth. See [MIGRATION.md](MIGRATION.md#20---21-verified-identity-and-document-permissions).
+
+#### Identity
+- **JWT verification with `jose`:**
+  - public key, JWKS file or remote JWKS (bounded cache, rotation without restart);
+  - an allowlist of asymmetric algorithms;
+  - `iss`, `aud`, `exp`, `nbf` and `sub` checks;
+  - project membership taken from the token, not the URL.
+- **Trusted host backend.** Project-scoped service keys, optional delegation (`x-chatbot-on-behalf-of`), refused
+  from browsers.
+- **Demo identity is development-only:**
+  - it needs `CHATBOT_ENV=development` and `CHATBOT_ALLOW_DEMO_AUTH=true`, and `CHATBOT_ENV` defaults to
+    `production`;
+  - it is labelled in `/v1/health`, `ProjectInfo` and the chat panel.
+- **Status codes.** 401 and 403 are now separate (with `WWW-Authenticate`). 404 is used for records you may not
+  read.
+
+#### Knowledge permissions
+- **Visibility levels:** `private` (default), `restricted` (users/groups), `project` (publish role), and
+  `unclassified` for legacy rows.
+- **Source ids are unique per owner namespace,** so nobody can overwrite someone else's document.
+- **Retrieval filters before ranking and top-k:** vector, keyword and RRF in PostgreSQL and memory alike.
+  Citations and previews follow the same rule, and every open is re-checked.
+- **New endpoints:** `GET /me`, `GET /documents`, `GET /documents/:id`, `PATCH /documents/:id/access` and
+  `DELETE /documents/:id`.
+
+#### History after revocation or deletion
+- **Answers record their dependencies,** inherited through the history.
+- **Answers whose sources are no longer readable are withheld** from future model input. Stored text stays;
+  citations are marked `available: false`.
+
+#### HTTP adapters
+- **Signed assertion.** The server signs a short-lived assertion for each upstream (audience-bound); browser
+  tokens are never forwarded.
+- **Optional `accessCheckUrl`.**
+- **Fail closed** (503 `knowledge_unavailable`) with no project-wide fallback.
+- **The FastAPI example verifies assertions** with PyJWT.
+
+#### Clients
+- **`getToken` callback** for `ChatClient`, React (`ChatPanel`, `ChatWidget`, `useChat`) and the embed
+  (`getToken`, `data-token-function`).
+- **Reconnect state after 401.** Chat is never retried automatically, and the unsent text returns to the input.
+- **Message queue:** type and send while an answer streams; messages are sent one at a time, in order, and can be
+  removed.
+
+#### Migration and tooling
+- **Migration `002_identity_permissions`** keeps legacy conversations unreachable, classifies only the known
+  fixtures, and fails closed for everything else. Operators classify the rest with `npm run db:classify`.
+- **`npm run auth:dev-setup`** creates the fictional development keys explicitly; nothing is generated at
+  startup.
+- **Local review pages** (`/review.html`) use fictional users, the local dev IdP and a FAKE upstream.
+- **`env:NAME` references** are now accepted for upstream URLs in project files.
+
 ## [2.0.0] — 2026-12-07
 
 ### Reusable, project-aware chatbot platform (breaking)

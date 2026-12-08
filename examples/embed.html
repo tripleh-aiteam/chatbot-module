@@ -8,7 +8,7 @@
     <h1>My existing page</h1>
 
     <!-- Option A: floating widget, configured with data attributes -->
-    <script src="/static/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="meeting-agent" data-language="ko" defer></script>
+    <script src="/static/chatbot-embed.js" data-base-url="http://127.0.0.1:4311" data-project-id="example-meetings" data-language="ko" defer></script>
 
     <!-- Option B: a panel inside an element, configured from code
     <div id="chat" style="height:520px"></div>
@@ -16,7 +16,7 @@
     <script>
       TripleHChatbot.mount({
         baseUrl: "http://127.0.0.1:4311",
-        projectId: "meeting-agent",
+        projectId: "example-meetings",
         userId: "{{ current_user.id }}",
         mode: "panel",
         target: "#chat",

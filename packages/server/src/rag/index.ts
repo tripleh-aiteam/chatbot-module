@@ -1,8 +1,11 @@
 import type { Citation } from "@triple-h/chatbot/protocol";
+import { upstreamIdentityHeaders } from "../auth/assertion.js";
+import { readerOf } from "../auth/permissions.js";
+import type { Principal } from "../auth/types.js";
 import { createEmbedder, type Embedder } from "../embeddings/index.js";
 import type { ProjectConfig, RagConfig } from "../projects.js";
 import { ensureOk, fetchWithTimeout, getPath, resolveHeaders } from "../providers/http-util.js";
-import type { DocumentInput, KnowledgeStore, Retriever, StoredChunk } from "./types.js";
+import { RetrievalError, type KnowledgeStore, type Retriever, type StoredChunk } from "./types.js";
 
 export * from "./types.js";
 
@@ -50,6 +53,7 @@ export function toCitations(chunks: StoredChunk[]): Citation[] {
   return chunks.map((c, i) => ({
     index: i + 1,
     sourceId: c.sourceId,
+    documentId: c.documentId,
     title: c.title,
     snippet: c.content.length > 400 ? `${c.content.slice(0, 400)}…` : c.content,
     url: c.url,
@@ -57,14 +61,11 @@ export function toCitations(chunks: StoredChunk[]): Citation[] {
   }));
 }
 
-/** Retrieval through the built-in store. */
-export class BuiltinRetriever implements Retriever {
-  readonly kind = "builtin";
+/** Embedders per project (built-in store). */
+export class EmbedderRegistry {
   private readonly embedders = new Map<string, Embedder>();
 
-  constructor(private readonly store: KnowledgeStore) {}
-
-  embedderFor(project: ProjectConfig): Embedder {
+  for(project: ProjectConfig): Embedder {
     const rag = project.rag as Extract<RagConfig, { kind: "builtin" }>;
     let e = this.embedders.get(project.id);
     if (!e) {
@@ -73,39 +74,62 @@ export class BuiltinRetriever implements Retriever {
     }
     return e;
   }
+}
 
-  async ingest(project: ProjectConfig, doc: DocumentInput): Promise<{ documentId: string; chunks: number }> {
-    const pieces = chunkText(`${doc.title}\n\n${doc.text}`);
-    if (!pieces.length) throw new Error("The document has no text");
-    const embedder = this.embedderFor(project);
-    const vectors = await embedder.embed(pieces);
-    return this.store.upsertDocument(project.id, doc, pieces, vectors, embedder.id);
-  }
+/** Retrieval through the built-in store, filtered by the caller's permissions inside the store. */
+export class BuiltinRetriever implements Retriever {
+  readonly kind = "builtin";
 
-  async retrieve(project: ProjectConfig, query: string, signal: AbortSignal): Promise<Citation[]> {
+  constructor(
+    private readonly store: KnowledgeStore,
+    private readonly embedders = new EmbedderRegistry(),
+  ) {}
+
+  async retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Citation[]> {
     const rag = project.rag as Extract<RagConfig, { kind: "builtin" }>;
-    const embedder = this.embedderFor(project);
+    const embedder = this.embedders.for(project);
     const [vector] = await embedder.embed([query], signal);
-    const hits = await this.store.search(project.id, query, vector, embedder.id, rag.topK ?? 4);
+    const hits = await this.store.search(readerOf(principal), query, vector, embedder.id, rag.topK ?? 4);
     return toCitations(hits);
   }
 }
 
-/** Adapter to a project's existing search endpoint. Configure field names to match the project's API. */
+/**
+ * Adapter to a project's existing search endpoint. Configure field names to match the project's API.
+ *
+ * Identity: with identity.mode "signed-assertion" every call carries a short-lived assertion for the verified user
+ * (auth/assertion.ts); the upstream must enforce its own permissions. Any failure (missing identity, 401/403, network)
+ * is a RetrievalError: the turn fails rather than answering from a project-wide search.
+ */
 export class HttpRetriever implements Retriever {
   readonly kind = "http";
 
-  async retrieve(project: ProjectConfig, query: string, signal: AbortSignal): Promise<Citation[]> {
+  async retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Citation[]> {
     const rag = project.rag as Extract<RagConfig, { kind: "http" }>;
     const topK = rag.topK ?? 4;
     const body = { [rag.queryField ?? "query"]: query, [rag.topKField ?? "top_k"]: topK };
-    const res = await fetchWithTimeout(
-      rag.url,
-      { method: "POST", headers: { "content-type": "application/json", ...resolveHeaders(rag.headers) }, body: JSON.stringify(body) },
-      rag.timeoutMs ?? 15_000,
-      signal,
-    );
-    await ensureOk(res, "The project's search service");
+    const identity = await this.identity(project, principal, "search");
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        rag.url,
+        { method: "POST", headers: { "content-type": "application/json", ...resolveHeaders(rag.headers), ...identity }, body: JSON.stringify(body) },
+        rag.timeoutMs ?? 15_000,
+        signal,
+      );
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw new RetrievalError(`The project's search service is unreachable: ${(e as Error).message}`, "knowledge_unavailable");
+    }
+    if (res.status === 401 || res.status === 403) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new RetrievalError(`The project's search service refused the request (${res.status})`, "knowledge_forbidden");
+    }
+    try {
+      await ensureOk(res, "The project's search service");
+    } catch (e) {
+      throw new RetrievalError((e as Error).message, "knowledge_unavailable");
+    }
     const results = getPath(await res.json(), rag.resultsPath ?? "results");
     if (!Array.isArray(results)) return [];
     const m = rag.map ?? {};
@@ -121,5 +145,39 @@ export class HttpRetriever implements Retriever {
         score: Number.isFinite(score) ? score : undefined,
       };
     });
+  }
+
+  /**
+   * Ask the upstream which of these sources the user can still read (rag.accessCheckUrl). Returns null when the project
+   * has no access-check endpoint or it fails: callers then treat the sources as inaccessible.
+   */
+  async accessible(project: ProjectConfig, principal: Principal, sourceIds: string[], signal: AbortSignal): Promise<Set<string> | null> {
+    const rag = project.rag;
+    if (rag.kind !== "http" || !rag.accessCheckUrl || !sourceIds.length) return null;
+    try {
+      const identity = await this.identity(project, principal, "access-check");
+      const res = await fetchWithTimeout(
+        rag.accessCheckUrl,
+        { method: "POST", headers: { "content-type": "application/json", ...resolveHeaders(rag.headers), ...identity }, body: JSON.stringify({ source_ids: sourceIds }) },
+        rag.timeoutMs ?? 15_000,
+        signal,
+      );
+      if (!res.ok) return null;
+      const list = getPath(await res.json(), "accessible");
+      return Array.isArray(list) ? new Set(list.map(String)) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async identity(project: ProjectConfig, principal: Principal, purpose: "search" | "access-check") {
+    const rag = project.rag as Extract<RagConfig, { kind: "http" }>;
+    const id = rag.identity ?? (project.auth.kind === "demo" ? { mode: "none" as const } : undefined);
+    if (!id) throw new RetrievalError("No identity is configured for the project's search service", "knowledge_unavailable");
+    try {
+      return await upstreamIdentityHeaders(id, principal, purpose);
+    } catch (e) {
+      throw new RetrievalError(`Could not create the upstream identity assertion: ${(e as Error).message}`, "knowledge_unavailable");
+    }
   }
 }

@@ -12,7 +12,7 @@ export { MockProvider, HttpBackendProvider, OllamaProvider, OpenAICompatibleProv
 export function createProvider(config: ProviderConfig, env: NodeJS.ProcessEnv = process.env): ChatProvider {
   switch (config.kind) {
     case "mock":
-      return new MockProvider(config.delayMs ?? 15);
+      return new MockProvider(config.delayMs ?? 15, config.faults === true);
     case "ollama":
       return new OllamaProvider(config.baseUrl ?? env.OLLAMA_URL ?? "http://127.0.0.1:11434", config.model, config.options);
     case "openai-compatible":

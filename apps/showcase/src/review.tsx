@@ -1,0 +1,1093 @@
+/**
+ * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue, #lifecycle.
+ *
+ * Every check calls the REAL chatbot API. Identities are FICTIONAL users whose tokens are signed by the local
+ * development identity provider (scripts/dev-idp.mjs, keys from `npm run auth:dev-setup`). Choosing a user here does
+ * not grant anything by itself: the API verifies each token (issuer, audience, algorithm, expiry, key id).
+ */
+import { StrictMode, useEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { ChatClient, ChatbotError } from "@triple-h/chatbot/client";
+import { ChatPanel } from "@triple-h/chatbot/react";
+
+const API = (import.meta.env.VITE_CHATBOT_API_URL ?? "http://127.0.0.1:4311").replace(/\/$/, "");
+const IDP = (import.meta.env.VITE_DEV_IDP_URL ?? "").replace(/\/$/, "");
+const UPSTREAM = (import.meta.env.VITE_REVIEW_UPSTREAM_URL ?? "").replace(/\/$/, "");
+const RUN = Math.random().toString(36).slice(2, 8); // keeps each page load's fictional documents apart
+
+type User = "alice" | "bob" | "carol" | "dana" | "mallory";
+type Variant = "valid" | "short" | "expired" | "wrong-aud" | "wrong-iss" | "tampered" | "unknown-key" | "hs256";
+
+async function token(user: User, variant: Variant = "valid"): Promise<string> {
+  const r = await fetch(`${IDP}/token?user=${user}&variant=${variant}`);
+  if (!r.ok) throw new Error(`dev IdP: ${r.status}`);
+  return (await r.json()).token;
+}
+
+const clients = new Map<string, ChatClient>();
+function as(user: User, project = "review"): ChatClient {
+  const key = `${user}:${project}`;
+  if (!clients.has(key)) clients.set(key, new ChatClient({ baseUrl: API, projectId: project, getToken: () => token(user) }));
+  return clients.get(key)!;
+}
+
+interface Raw {
+  status: number;
+  body: any;
+  headers: Headers | null;
+  networkError?: string;
+}
+async function raw(path: string, init: { auth?: string; method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Raw> {
+  try {
+    const r = await fetch(`${API}${path}`, {
+      method: init.method ?? "GET",
+      headers: { ...(init.body ? { "content-type": "application/json" } : {}), ...(init.auth ? { authorization: init.auth } : {}), ...init.headers },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+    });
+    const text = await r.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      /* not json */
+    }
+    return { status: r.status, body, headers: r.headers };
+  } catch (e) {
+    return { status: 0, body: null, headers: null, networkError: (e as Error).message };
+  }
+}
+const statusOf = async (p: Promise<unknown>): Promise<number> => {
+  try {
+    await p;
+    return 200;
+  } catch (e) {
+    return e instanceof ChatbotError ? (e.status ?? 0) : 0;
+  }
+};
+
+interface Check {
+  id: string;
+  title: string;
+  expect: string;
+  run: () => Promise<{ pass: boolean; detail: string }>;
+}
+type Result = { state: "idle" | "running" | "pass" | "fail"; detail?: string };
+
+function ok(pass: boolean, detail: string) {
+  return { pass, detail };
+}
+
+// ----------------------------------------------------------------------------------------------------------- checks
+const AUTH: Check[] = [
+  {
+    id: "auth-none",
+    title: "No credential",
+    expect: "401 unauthenticated with WWW-Authenticate: Bearer",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me");
+      return ok(r.status === 401 && /Bearer/.test(r.headers?.get("www-authenticate") ?? ""), `${r.status} ${r.body?.error?.code ?? ""} www-authenticate=${r.headers?.get("www-authenticate")}`);
+    },
+  },
+  {
+    id: "auth-malformed",
+    title: "Malformed token",
+    expect: "401",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me", { auth: "Bearer not.a.jwt" });
+      return ok(r.status === 401, `${r.status} ${r.body?.error?.code ?? ""}`);
+    },
+  },
+  {
+    id: "auth-valid",
+    title: "Valid token for Alice",
+    expect: "200, subject alice, tenant acme, method jwt",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me", { auth: `Bearer ${await token("alice")}` });
+      return ok(r.status === 200 && r.body.subject === "alice" && r.body.tenantId === "acme" && r.body.method === "jwt", `${r.status} ${JSON.stringify(r.body)}`);
+    },
+  },
+  ...(["expired", "tampered", "wrong-aud", "wrong-iss", "unknown-key", "hs256"] as Variant[]).map(
+    (v): Check => ({
+      id: `auth-${v}`,
+      title: { expired: "Expired token", tampered: "Tampered token (payload edited to claim carol/admin)", "wrong-aud": "Wrong audience", "wrong-iss": "Wrong issuer", "unknown-key": "Signed with an untrusted key", hs256: "HS256 (algorithm not on the allowlist)" }[v as string]!,
+      expect: v === "expired" ? "401 token_expired" : "401 unauthenticated",
+      run: async () => {
+        const r = await raw("/v1/projects/review/me", { auth: `Bearer ${await token("alice", v)}` });
+        const code = r.body?.error?.code;
+        return ok(r.status === 401 && (v !== "expired" || code === "token_expired"), `${r.status} ${code ?? ""}`);
+      },
+    }),
+  ),
+  {
+    id: "auth-spoof-header",
+    title: "Spoofed x-chatbot-user header with Alice's token",
+    expect: "header ignored: still alice",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me", { auth: `Bearer ${await token("alice")}`, headers: { "x-chatbot-user": "carol" } });
+      return ok(r.status === 200 && r.body.subject === "alice", `${r.status} subject=${r.body?.subject}`);
+    },
+  },
+  {
+    id: "auth-non-member",
+    title: "Dana: valid token, not a member of the project",
+    expect: "403 not_a_member",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me", { auth: `Bearer ${await token("dana")}` });
+      return ok(r.status === 403 && r.body?.error?.code === "not_a_member", `${r.status} ${r.body?.error?.code ?? ""}`);
+    },
+  },
+  {
+    id: "auth-other-tenant",
+    title: "Mallory: valid token from another tenant (globex)",
+    expect: "401/403, never 200",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me", { auth: `Bearer ${await token("mallory")}` });
+      return ok(r.status === 401 || r.status === 403, `${r.status} ${r.body?.error?.code ?? ""}`);
+    },
+  },
+  {
+    id: "auth-browser-delegation",
+    title: "Browser tries server-to-server delegation headers",
+    expect: "blocked (CORS refuses the header, or 401)",
+    run: async () => {
+      const r = await raw("/v1/projects/review/me", { auth: "Bearer guessed-service-key-000000000000", headers: { "x-chatbot-on-behalf-of": "carol" } });
+      return ok(r.status === 0 || r.status === 401, r.networkError ? `request blocked by the browser: ${r.networkError}` : `${r.status} ${r.body?.error?.code ?? ""}`);
+    },
+  },
+  {
+    id: "auth-backend-delegation",
+    title: "Trusted host backend acts for Bob (server-to-server, fictional host)",
+    expect: "API 200 from the host backend",
+    run: async () => {
+      const r = await (await fetch(`${IDP}/backend/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: "bob", message: "office hours?" }) })).json();
+      return ok(r.apiStatus === 200, `apiStatus ${r.apiStatus}, acting for ${r.actingFor}`);
+    },
+  },
+  {
+    id: "auth-cross-project",
+    title: "Same backend key used on another project (review-adapter)",
+    expect: "API 401: service keys are project-scoped",
+    run: async () => {
+      const r = await (await fetch(`${IDP}/backend/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: "bob", project: "review-adapter" }) })).json();
+      return ok(r.apiStatus === 401, `apiStatus ${r.apiStatus} ${r.response?.error?.code ?? ""}`);
+    },
+  },
+  {
+    id: "auth-rotation",
+    title: "Key rotation: the IdP starts signing with a new key",
+    expect: "new-key token accepted without restarting the API",
+    run: async () => {
+      const before = await token("alice");
+      const rot = await (await fetch(`${IDP}/rotate`, { method: "POST" })).json();
+      await new Promise((r) => setTimeout(r, 1100)); // the API refetches the JWKS at most once per second (cooldown)
+      const after = await raw("/v1/projects/review/me", { auth: `Bearer ${await token("alice")}` });
+      const old = await raw("/v1/projects/review/me", { auth: `Bearer ${before}` });
+      return ok(after.status === 200, `active key ${rot.activeKey}; new token ${after.status}; token from the previous key during overlap ${old.status}`);
+    },
+  },
+  {
+    id: "auth-health-labels",
+    title: "Health and project info label demo vs verified",
+    expect: "environment development; demo projects listed; review is verified",
+    run: async () => {
+      const h = await raw("/v1/health");
+      const p = await raw("/v1/projects/review");
+      return ok(h.body?.auth?.environment === "development" && Array.isArray(h.body?.auth?.demoProjects) && p.body?.auth?.mode === "verified", `health.auth=${JSON.stringify(h.body?.auth)}; review.auth=${JSON.stringify(p.body?.auth)}`);
+    },
+  },
+];
+
+const ISOLATION: Check[] = [
+  {
+    id: "iso-conversations",
+    title: "Alice's conversation is invisible to Bob, even with its id",
+    expect: "Bob gets 404 for Alice's messages and does not see it in his list",
+    run: async () => {
+      const a = await as("alice").send({ message: `isolation check ${RUN}` });
+      const s = await statusOf(as("bob").messages(a.conversationId));
+      const bobList = await as("bob").listConversations();
+      return ok(s === 404 && !bobList.some((c) => c.id === a.conversationId), `Alice conversation ${a.conversationId}; Bob read -> ${s}; in Bob's list: ${bobList.some((c) => c.id === a.conversationId)}`);
+    },
+  },
+  {
+    id: "iso-private-doc",
+    title: "Alice's private document: Bob cannot list, search, open or get it in answers",
+    expect: "not listed, 0 search hits, open -> 404, no citation",
+    run: async () => {
+      const word = `quokka${RUN}`;
+      const doc = await as("alice").addDocument({ title: `Alice private ${RUN}`, text: `The ${word} budget is 12 fictional coins.` });
+      const listed = (await as("bob").listDocuments()).some((d) => d.id === doc.id);
+      const hits = (await as("bob").search(`${word} budget`)).length;
+      const open = await statusOf(as("bob").openDocument(doc.id));
+      const answer = await as("bob").send({ message: `What is the ${word} budget?` });
+      const cited = (answer.message.citations ?? []).some((c) => c.documentId === doc.id);
+      return ok(doc.visibility === "private" && !listed && hits === 0 && open === 404 && !cited, `visibility=${doc.visibility}; listed=${listed}; hits=${hits}; open=${open}; cited=${cited}`);
+    },
+  },
+  {
+    id: "iso-tenant",
+    title: "Another tenant cannot reach the project at all",
+    expect: "Mallory (globex) refused",
+    run: async () => {
+      const s = await statusOf(as("mallory").listDocuments());
+      return ok(s === 401 || s === 403, `Mallory documents -> ${s}`);
+    },
+  },
+];
+
+const DOCS: Check[] = [
+  {
+    id: "doc-default-private",
+    title: "New documents are private by default",
+    expect: "visibility private, owned",
+    run: async () => {
+      const d = await as("bob").addDocument({ title: `Bob note ${RUN}`, text: "Fictional note." });
+      return ok(d.visibility === "private" && d.owned, JSON.stringify({ visibility: d.visibility, owned: d.owned }));
+    },
+  },
+  {
+    id: "doc-publish-needs-role",
+    title: "A contributor cannot publish project-wide",
+    expect: "403",
+    run: async () => {
+      const s = await statusOf(as("alice").addDocument({ title: `Alice wants public ${RUN}`, text: "Fictional.", visibility: "project" }));
+      return ok(s === 403, `status ${s}`);
+    },
+  },
+  {
+    id: "doc-restricted-user",
+    title: "Restricted to a user: Bob yes, Carol no",
+    expect: "Bob opens it, Carol gets 404",
+    run: async () => {
+      const d = await as("alice").addDocument({ title: `For Bob ${RUN}`, text: `Bob-only fictional memo ${RUN}.`, visibility: "restricted", users: ["bob"] });
+      const bob = await statusOf(as("bob").openDocument(d.id));
+      const carol = await statusOf(as("carol").openDocument(d.id));
+      return ok(bob === 200 && carol === 404, `bob ${bob}, carol ${carol}`);
+    },
+  },
+  {
+    id: "doc-restricted-group",
+    title: "Restricted to group team-orion: Carol (orion) yes, Bob (nova) no",
+    expect: "Carol 200, Bob 404",
+    run: async () => {
+      const d = await as("alice").addDocument({ title: `Orion ${RUN}`, text: "Fictional Orion memo.", visibility: "restricted", groups: ["team-orion"] });
+      const carol = await statusOf(as("carol").openDocument(d.id));
+      const bob = await statusOf(as("bob").openDocument(d.id));
+      return ok(carol === 200 && bob === 404, `carol ${carol}, bob ${bob}`);
+    },
+  },
+  {
+    id: "doc-same-source-id",
+    title: "Bob reuses Alice's source id",
+    expect: "Bob gets his own document; Alice's text is unchanged",
+    run: async () => {
+      const sourceId = `shared-id-${RUN}`;
+      const a = await as("alice").addDocument({ sourceId, title: "Alice original", text: `ORIGINAL by Alice ${RUN}` });
+      const b = await as("bob").addDocument({ sourceId, title: "Bob attempt", text: `OVERWRITE by Bob ${RUN}` });
+      const again = await as("alice").openDocument(a.id);
+      return ok(a.id !== b.id && (again.preview ?? "").includes("ORIGINAL"), `alice ${a.id}, bob ${b.id}, alice preview: ${again.preview}`);
+    },
+  },
+  {
+    id: "doc-manage-others",
+    title: "Bob tries to change, share or delete Alice's document",
+    expect: "404 each time (existence not revealed)",
+    run: async () => {
+      const a = await as("alice").addDocument({ title: `Alice keep ${RUN}`, text: "Fictional." });
+      const patch = await statusOf(as("bob").setDocumentAccess(a.id, { visibility: "project" }));
+      const del = await statusOf(as("bob").deleteDocument(a.id));
+      return ok(patch === 404 && del === 404, `patch ${patch}, delete ${del}`);
+    },
+  },
+  {
+    id: "doc-admin-publish",
+    title: "Carol (admin) publishes project-wide; Bob can read it; Carol cannot manage Alice's private doc",
+    expect: "Bob 200; Carol on Alice's private doc 404",
+    run: async () => {
+      const c = await as("carol").addDocument({ title: `Company FAQ ${RUN}`, text: "Fictional FAQ.", visibility: "project" });
+      const bob = await statusOf(as("bob").openDocument(c.id));
+      const a = await as("alice").addDocument({ title: `Alice secret ${RUN}`, text: "Fictional." });
+      const carol = await statusOf(as("carol").setDocumentAccess(a.id, { visibility: "project" }));
+      return ok(bob === 200 && carol === 404, `bob reads FAQ ${bob}; carol manages alice private ${carol}`);
+    },
+  },
+];
+
+const REVOCATION: Check[] = [
+  {
+    id: "rev-history",
+    title: "Alice shares with Bob, Bob asks, Alice revokes, Bob asks again",
+    expect: "open -> 404; earlier answer withheld from the model; earlier citation marked unavailable; text kept",
+    run: async () => {
+      const word = `axolotl${RUN}`;
+      const d = await as("alice").addDocument({ title: `Shared ${RUN}`, text: `The ${word} deadline is Friday (fictional).`, visibility: "restricted", users: ["bob"] });
+      const first = await as("bob").send({ message: `When is the ${word} deadline?` });
+      const citedBefore = (first.message.citations ?? []).some((c) => c.documentId === d.id);
+      await as("alice").setDocumentAccess(d.id, { visibility: "private" });
+      const open = await statusOf(as("bob").openDocument(d.id));
+      const second = await as("bob").send({ conversationId: first.conversationId, message: "And what did you say before?" });
+      const withheld = /withheld because a source is no longer available: 1/.test(second.message.content);
+      const history = await as("bob").messages(first.conversationId);
+      const old = history.find((m) => m.id === first.message.id);
+      const marked = (old?.citations ?? []).some((c) => c.documentId === d.id && c.available === false && !c.snippet);
+      return ok(
+        citedBefore && open === 404 && withheld && marked && !!old?.content,
+        `cited before=${citedBefore}; open after=${open}; withheld note=${withheld}; old citation unavailable=${marked}; old text kept=${!!old?.content}`,
+      );
+    },
+  },
+  {
+    id: "rev-delete",
+    title: "Owner deletes a shared document",
+    expect: "Bob open -> 404, no longer in search",
+    run: async () => {
+      const word = `narwhal${RUN}`;
+      const d = await as("alice").addDocument({ title: `Temp ${RUN}`, text: `The ${word} code is 7 (fictional).`, visibility: "restricted", users: ["bob"] });
+      const before = (await as("bob").search(`${word} code`)).length;
+      await as("alice").deleteDocument(d.id);
+      const after = (await as("bob").search(`${word} code`)).length;
+      const open = await statusOf(as("bob").openDocument(d.id));
+      return ok(before > 0 && after === 0 && open === 404, `hits before ${before}, after ${after}, open ${open}`);
+    },
+  },
+];
+
+const up = (path: string, body?: unknown) =>
+  fetch(`${UPSTREAM}${path}`, { method: body ? "POST" : "GET", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+
+const ADAPTER: Check[] = [
+  {
+    id: "ad-permissions",
+    title: "FAKE upstream applies its own permissions per verified user",
+    expect: "Alice: plan + her notes + Orion checklist; Bob: plan only; never Globex",
+    run: async () => {
+      await up("/_review/reset", {});
+      const a = (await as("alice", "review-adapter").search("launch plan")).map((c) => c.sourceId).sort();
+      const b = (await as("bob", "review-adapter").search("launch plan")).map((c) => c.sourceId).sort();
+      const pass = a.join() === ["up-alice", "up-orion", "up-plan"].join() && b.join() === "up-plan";
+      return ok(pass, `alice ${a.join(", ")} | bob ${b.join(", ")}`);
+    },
+  },
+  {
+    id: "ad-assertion",
+    title: "Upstream received a verified assertion (claims only, no browser token)",
+    expect: "last call: sub bob, tenant acme, purpose search",
+    run: async () => {
+      await as("bob", "review-adapter").search("launch plan");
+      const state = await up("/_review/state");
+      const last = state.calls.find((c: any) => c.path === "/search");
+      return ok(last?.sub === "bob" && last?.tenant === "acme" && last?.purpose === "search", JSON.stringify(last));
+    },
+  },
+  {
+    id: "ad-fail-closed",
+    title: "Upstream down or refusing: the chat fails closed",
+    expect: "503 knowledge_unavailable (down) and an error (deny); no answer without permissions",
+    run: async () => {
+      await up("/_review/mode", { mode: "down" });
+      const down = await raw("/v1/projects/review-adapter/chat", { auth: `Bearer ${await token("alice")}`, method: "POST", body: { message: "launch plan?" } });
+      await up("/_review/mode", { mode: "deny" });
+      const deny = await raw("/v1/projects/review-adapter/chat", { auth: `Bearer ${await token("alice")}`, method: "POST", body: { message: "launch plan?" } });
+      await up("/_review/mode", { mode: "ok" });
+      return ok(down.status === 503 && deny.status >= 400, `down -> ${down.status} ${down.body?.error?.code}; deny -> ${deny.status} ${deny.body?.error?.code}`);
+    },
+  },
+  {
+    id: "ad-revocation",
+    title: "Revocation at the upstream reaches the chat history",
+    expect: "after the upstream revokes Alice's notes, the earlier answer is withheld",
+    run: async () => {
+      await up("/_review/reset", {});
+      const first = await as("alice", "review-adapter").send({ message: "What do my private launch notes say about the launch plan?" });
+      const citedAlice = (first.message.citations ?? []).some((c) => c.sourceId === "up-alice");
+      await up("/_review/revoke", { doc: "up-alice", user: "alice" });
+      const second = await as("alice", "review-adapter").send({ conversationId: first.conversationId, message: "Repeat that." });
+      const withheld = /withheld because a source is no longer available: 1/.test(second.message.content);
+      return ok(citedAlice && withheld, `first cited up-alice=${citedAlice}; follow-up withheld=${withheld}`);
+    },
+  },
+];
+
+// ------------------------------------------------------------------------------------------------- message queue (2.2)
+const QP = "review-queue";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A client for the queue project. A fixed token (for the expiry check) is used as-is and never refreshed. */
+function qc(user: User = "alice", fixedToken?: string): ChatClient {
+  return new ChatClient({ baseUrl: API, projectId: QP, getToken: () => fixedToken ?? token(user) });
+}
+async function until<T>(fn: () => Promise<T | false | undefined | null>, what: string, ms = 20_000): Promise<T> {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await sleep(150);
+  }
+}
+const settled = (c: ChatClient, cid: string) =>
+  until(async () => {
+    const s = await c.queue(cid);
+    return s.state === "idle" && !s.active && !s.pending.length && s;
+  }, "the queue to finish");
+const turns = async (c: ChatClient, cid: string) => (await c.messages(cid)).map((m) => `${m.role}:${m.status}:${m.role === "user" ? m.content : ""}`);
+async function fresh(c: ChatClient) {
+  return (await c.createConversation(`Queue review ${RUN}`)).id;
+}
+const codeOf = async (p: Promise<unknown>) => {
+  try {
+    await p;
+    return "ok";
+  } catch (e) {
+    return e instanceof ChatbotError ? `${e.status} ${e.code}` : `error ${(e as Error).message}`;
+  }
+};
+
+const QUEUE: Check[] = [
+  {
+    id: "q-sequential",
+    title: "Sequential: three messages submitted at once",
+    expect: "answered one at a time, in submission order; each answer starts only after the previous one finished",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      const log: string[] = [];
+      const w = c.watch(cid, { onEvent: (e) => (e.event === "run.started" || e.event === "run.finished") && log.push(`${e.event}:${e.data.itemId}`) });
+      try {
+        const items = [];
+        for (const m of ["[slow] first", "second", "third"]) items.push((await c.submit(cid, { message: m })).item.id);
+        await settled(c, cid);
+        await sleep(300);
+        const expected = items.flatMap((id) => [`run.started:${id}`, `run.finished:${id}`]);
+        const t = await turns(c, cid);
+        const order = t.filter((x) => x.startsWith("user")).map((x) => x.split(":").slice(2).join(":"));
+        const allComplete = t.every((x) => x.includes(":complete:"));
+        return ok(JSON.stringify(log) === JSON.stringify(expected) && JSON.stringify(order) === JSON.stringify(["[slow] first", "second", "third"]) && allComplete && t.length === 6, `events in order=${JSON.stringify(log) === JSON.stringify(expected)}; user order=${order.join(" → ")}; all complete=${allComplete}; messages=${t.length}`);
+      } finally {
+        w.close();
+      }
+    },
+  },
+  {
+    id: "q-stop-resume",
+    title: "Stop, then Resume",
+    expect: "partial answer kept as cancelled; the next message does NOT start until Resume; after Resume it is answered",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[slow] a long answer to stop" });
+      await c.submit(cid, { message: "waits for Resume" });
+      await until(async () => ((await c.queue(cid)).active?.text.length ?? 0) > 0 && true, "partial text");
+      const stopped = await c.stopQueue(cid);
+      await sleep(1500);
+      const after = await c.queue(cid);
+      const held = after.state === "paused" && after.pauseReason === "stopped" && !after.active && after.pending.length === 1;
+      const partial = (await c.messages(cid)).find((m) => m.role === "assistant");
+      await c.resumeQueue(cid);
+      await settled(c, cid);
+      const t = await turns(c, cid);
+      return ok(
+        held && partial?.status === "cancelled" && !!partial.content && t.join() === ["user:complete:[slow] a long answer to stop", "assistant:cancelled:", "user:complete:waits for Resume", "assistant:complete:"].join(),
+        `after Stop: state=${after.state}/${after.pauseReason ?? ""} (Stop returned ${stopped.state}), waiting=${after.pending.length}, active=${!!after.active}; partial=${partial?.status} "${partial?.content.slice(0, 30)}…"; final=${t.join(" | ")}`,
+      );
+    },
+  },
+  {
+    id: "q-failure-retry",
+    title: "Failure, then Retry ([fail-once])",
+    expect: "pauses with reason failed, nothing is retried automatically; Retry answers it; then the waiting message is answered",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: `[fail-once] flaky ${RUN}` });
+      await c.submit(cid, { message: "after the failure" });
+      const p = await until(async () => {
+        const s = await c.queue(cid);
+        return s.state === "paused" && s;
+      }, "the failure pause");
+      await sleep(800);
+      const still = await c.queue(cid);
+      const a = still.attention[0];
+      const noAuto = still.state === "paused" && a?.attempts === 1 && still.pending.length === 1;
+      await c.retryQueued(cid, a.id, a.version);
+      await settled(c, cid);
+      const t = await turns(c, cid);
+      const answered = t.filter((x) => x === "assistant:complete:").length === 2;
+      return ok(p.pauseReason === "failed" && a?.error?.code === "injected_failure" && noAuto && answered, `paused=${p.pauseReason}; error=${a?.error?.code}; no automatic retry=${noAuto}; final=${t.join(" | ")}`);
+    },
+  },
+  {
+    id: "q-failure-skip",
+    title: "Failure, then Skip ([fail])",
+    expect: "Skip leaves the failed answer failed and continues with the next message",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[fail] always fails" });
+      await c.submit(cid, { message: "answered after Skip" });
+      const p = await until(async () => {
+        const s = await c.queue(cid);
+        return s.attention.length > 0 && s;
+      }, "the failure");
+      await c.skipQueued(cid, p.attention[0].id, p.attention[0].version);
+      await settled(c, cid);
+      const t = await turns(c, cid);
+      return ok(t.includes("assistant:error:") && t[t.length - 1] === "assistant:complete:" && t.includes("user:complete:answered after Skip"), t.join(" | "));
+    },
+  },
+  {
+    id: "q-edit-remove",
+    title: "Edit and remove waiting messages",
+    expect: "edit applies; a stale version is refused (409 stale_version); the running message cannot be edited (409 not_pending); a removed message is never answered",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[slow] busy" });
+      const e1 = (await c.submit(cid, { message: "edit me" })).item;
+      const r1 = (await c.submit(cid, { message: "remove me" })).item;
+      const s = await until(async () => {
+        const x = await c.queue(cid);
+        return x.active && x;
+      }, "the first answer to start");
+      const edited = await c.editQueued(cid, e1.id, "edited ✓", e1.version);
+      const stale = await codeOf(c.editQueued(cid, e1.id, "stale", e1.version));
+      const running = await codeOf(c.editQueued(cid, s.active!.item.id, "too late", s.active!.item.version));
+      await c.removeQueued(cid, r1.id, r1.version);
+      await settled(c, cid);
+      const users = (await c.messages(cid)).filter((m) => m.role === "user").map((m) => m.content);
+      return ok(
+        edited.content === "edited ✓" && stale === "409 stale_version" && running === "409 not_pending" && users.join("|") === "[slow] busy|edited ✓",
+        `edit=${edited.content}; stale=${stale}; running=${running}; answered=${users.join(" → ")}`,
+      );
+    },
+  },
+  {
+    id: "q-idempotent",
+    title: "Duplicate submission (same key) and key reuse",
+    expect: "the same key returns the original (200, created=false, same id); the same key with other text is 409 idempotency_conflict",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      const key = `review-${RUN}-${Date.now()}`;
+      const [a, b] = await Promise.all([c.submit(cid, { clientSubmissionId: key, message: "once" }), c.submit(cid, { clientSubmissionId: key, message: "once" })]);
+      const conflict = await codeOf(c.submit(cid, { clientSubmissionId: key, message: "different" }));
+      await settled(c, cid);
+      const users = (await c.messages(cid)).filter((m) => m.role === "user").length;
+      return ok(a.item.id === b.item.id && a.created !== b.created && conflict === "409 idempotency_conflict" && users === 1, `same id=${a.item.id === b.item.id}; created=${a.created}/${b.created}; reuse=${conflict}; user messages=${users}`);
+    },
+  },
+  {
+    id: "q-refresh",
+    title: "Refresh: a new client (like a reloaded page) continues from the server",
+    expect: "the new client sees the running answer and the waiting message; nothing is generated twice",
+    run: async () => {
+      const tab = qc();
+      const cid = await fresh(tab);
+      await tab.submit(cid, { message: "[slow] survives a reload" });
+      await tab.submit(cid, { message: "still waiting after the reload" });
+      const reloaded = qc(); // the old tab is gone; nothing was stopped
+      const s = await until(async () => {
+        const x = await reloaded.queue(cid);
+        return x.active && x;
+      }, "the answer to be running");
+      await settled(reloaded, cid);
+      const t = await turns(reloaded, cid);
+      return ok(!!s.active && s.pending.length === 1 && t.length === 4 && t.every((x) => x.includes(":complete:")), `reload saw active=${!!s.active} waiting=${s.pending.length}; final=${t.join(" | ")}`);
+    },
+  },
+  {
+    id: "q-two-tabs",
+    title: "Two tabs submit to the same conversation at the same time",
+    expect: "one order for both tabs; each message answered exactly once; never two answers at once",
+    run: async () => {
+      const t1 = qc();
+      const t2 = qc();
+      const cid = await fresh(t1);
+      let active = 0;
+      let maxActive = 0;
+      const w = t2.watch(cid, {
+        onEvent: (e) => {
+          if (e.event === "run.started") maxActive = Math.max(maxActive, ++active);
+          if (e.event === "run.finished") active--;
+        },
+      });
+      try {
+        await sleep(300);
+        await Promise.all([t1.submit(cid, { message: "tab 1: a" }), t2.submit(cid, { message: "tab 2: a" }), t1.submit(cid, { message: "tab 1: b" }), t2.submit(cid, { message: "tab 2: b" })]);
+        await settled(t1, cid);
+        const t = await turns(t2, cid);
+        const users = t.filter((x) => x.startsWith("user")).length;
+        const answers = t.filter((x) => x === "assistant:complete:").length;
+        return ok(users === 4 && answers === 4 && maxActive === 1, `user messages=${users}; answers=${answers}; max answers at once=${maxActive}`);
+      } finally {
+        w.close();
+      }
+    },
+  },
+  {
+    id: "q-new-conversation",
+    title: "New conversation cancels the old one's waiting messages",
+    expect: "what useChat does on New chat: clear(upToPosition) cancels the waiting message; it is never answered in the background",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[slow] running" });
+      const w = (await c.submit(cid, { message: "should be cancelled" })).item;
+      const { cancelled } = await c.clearQueue(cid, w.position);
+      await settled(c, cid);
+      const users = (await c.messages(cid)).filter((m) => m.role === "user").map((m) => m.content);
+      return ok(cancelled === 1 && users.join("|") === "[slow] running", `cancelled=${cancelled}; answered=${users.join(" → ")}`);
+    },
+  },
+  {
+    id: "q-isolation",
+    title: "Another user cannot see or control Alice's queue",
+    expect: "Bob gets 404 for read, submit, stop, resume and clear on Alice's conversation",
+    run: async () => {
+      const alice = qc();
+      const cid = await fresh(alice);
+      const bob = qc("bob");
+      const codes = [
+        await codeOf(bob.queue(cid)),
+        await codeOf(bob.submit(cid, { message: "intrude" })),
+        await codeOf(bob.stopQueue(cid)),
+        await codeOf(bob.resumeQueue(cid)),
+        await codeOf(bob.clearQueue(cid)),
+      ];
+      return ok(codes.every((x) => x.startsWith("404")), codes.join(", "));
+    },
+  },
+  {
+    id: "q-permission-change",
+    title: "Permission change while a message waits",
+    expect: "evidence is checked when the message STARTS: Bob unshares the document before Alice's waiting question runs, so it is not cited",
+    run: async () => {
+      const word = `wombat${RUN}`;
+      const bob = qc("bob");
+      const doc = await bob.addDocument({ title: `Queue share ${RUN}`, text: `The ${word} code is 42 (fictional).`, visibility: "restricted", users: ["alice"] });
+      const alice = qc();
+      const visible = (await alice.search(`${word} code`)).length;
+      const cid = await fresh(alice);
+      await alice.submit(cid, { message: "[slow] something first" });
+      await alice.submit(cid, { message: `What is the ${word} code?` });
+      await bob.setDocumentAccess(doc.id, { visibility: "private" }); // while the question waits
+      await settled(alice, cid);
+      const last = (await alice.messages(cid)).filter((m) => m.role === "assistant").pop();
+      const cited = (last?.citations ?? []).some((x) => x.documentId === doc.id);
+      return ok(visible > 0 && !cited && last?.status === "complete", `visible before=${visible > 0}; cited after unshare=${cited}; answer=${last?.status}`);
+    },
+  },
+  {
+    id: "q-auth-expiry",
+    title: "Sign-in expires while messages wait (takes about 30 seconds)",
+    expect: "a 20-second token submits [hold] + one more; the next message pauses with auth_required; Resume with the expired token is 401; a fresh sign-in + Resume continues",
+    run: async () => {
+      const short = await token("alice", "short");
+      const c = qc("alice", short);
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[hold] started while signed in" });
+      await c.submit(cid, { message: "must not start after the sign-in expired" });
+      await sleep(29_000); // no requests meanwhile: any request with a valid token would extend the sign-in window
+      const resumeExpired = await codeOf(c.resumeQueue(cid));
+      const signedIn = qc();
+      const s = await signedIn.queue(cid);
+      const paused = s.state === "paused" && s.pauseReason === "auth_required" && s.pending.length === 1;
+      await signedIn.resumeQueue(cid);
+      await settled(signedIn, cid);
+      const t = await turns(signedIn, cid);
+      return ok(paused && resumeExpired.startsWith("401") && t.filter((x) => x === "assistant:complete:").length === 2, `paused=${s.state}/${s.pauseReason ?? ""} waiting=${s.pending.length}; Resume with expired token=${resumeExpired}; final=${t.join(" | ")}`);
+    },
+  },
+];
+
+// ------------------------------------------------------------------------------------------- conversation lifecycle (2.3)
+const LP = "review-lifecycle";
+const lc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: LP, getToken: () => token(user) });
+/** Development-only controls (the API registers them only with CHATBOT_ENV=development and devLifecycleControls). */
+async function dev(path: string, body?: unknown, user: User = "alice"): Promise<Raw> {
+  return raw(`/v1/projects/${LP}/dev/lifecycle${path}`, { method: body === undefined ? "GET" : "POST", body: body ?? undefined, auth: `Bearer ${await token(user)}` });
+}
+async function lcConversation(c: ChatClient, messages: string[]): Promise<string> {
+  const cid = (await c.createConversation(`Lifecycle review ${RUN}`)).id;
+  for (const m of messages) await c.submit(cid, { message: m });
+  return cid;
+}
+
+const LIFECYCLE: Check[] = [
+  {
+    id: "lc-export",
+    title: "Export JSON and Markdown",
+    expect: "JSON has the messages, statuses and notices (files not included, actions inert, export ≠ model input) and no tokens or storage paths; Markdown is a readable transcript; filenames are safe; Bob gets 404",
+    run: async () => {
+      const c = lc();
+      const cid = await lcConversation(c, ["What are the office hours?"]);
+      await settled(c, cid);
+      const json = await c.exportConversation(cid, "json");
+      const md = await c.exportConversation(cid, "markdown");
+      const doc = JSON.parse(json.text);
+      const shape = doc.format === "triple-h-chatbot.conversation-export" && doc.messages.length === 2 && doc.messages.every((m: { status: string }) => m.status === "complete");
+      const notices = /not included/.test(doc.notices.attachments) && /inert|not run/i.test(doc.notices.actions) && /does not make/i.test(doc.notices.modelInput);
+      const clean = !/Bearer|storageKey|extractedText|eyJ[A-Za-z0-9_-]{10,}/.test(json.text + md.text);
+      const names = /^chatbot-conversation-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.json$/.test(json.filename) && /\.md$/.test(md.filename);
+      const bob = await codeOf(lc("bob").exportConversation(cid, "json"));
+      return ok(shape && notices && clean && names && md.text.includes("office hours") && bob.startsWith("404"), `shape=${shape} notices=${notices} no secrets=${clean} names=${json.filename}, ${md.filename}; Bob=${bob}`);
+    },
+  },
+  {
+    id: "lc-delete-queued",
+    title: "Delete a conversation with queued messages",
+    expect: "the running answer is stopped, the two waiting messages are never answered; messages, queue and export are 404 at once; repeating is safe; Bob's delete is 404",
+    run: async () => {
+      const c = lc();
+      const cid = await lcConversation(c, ["[slow] long answer", "waiting one", "waiting two"]);
+      await until(async () => (await c.queue(cid)).active, "the first answer to start");
+      const bob = await codeOf(lc("bob").deleteConversation(cid));
+      const r = await c.deleteConversation(cid);
+      const again = await c.deleteConversation(cid);
+      await sleep(1500);
+      const after = [await codeOf(c.messages(cid)), await codeOf(c.queue(cid)), await codeOf(c.exportConversation(cid))];
+      return ok(
+        bob.startsWith("404") && r.deleted && !r.alreadyDeleted && r.stoppedAnswers === 1 && again.alreadyDeleted && after.every((x) => x.startsWith("404")),
+        `Bob=${bob}; delete=${JSON.stringify(r)}; repeat alreadyDeleted=${again.alreadyDeleted}; afterwards=${after.join(", ")}`,
+      );
+    },
+  },
+  {
+    id: "lc-delete-generating",
+    title: "Delete while an answer is being generated",
+    expect: "a watching tab receives conversation.deleted and stops (no reconnect); the late worker cannot write the answer back (still 404 after the answer would have finished)",
+    run: async () => {
+      const c = lc();
+      const cid = await lcConversation(c, ["[slow] generating now"]);
+      const events: string[] = [];
+      let status = "";
+      const w = c.watch(cid, { onEvent: (e) => events.push(e.event), onStatus: (s) => (status = s) });
+      try {
+        await until(async () => events.includes("run.started") || (await c.queue(cid)).active, "the answer to start");
+        await c.deleteConversation(cid);
+        await until(async () => events.includes("conversation.deleted") && status === "closed", "the stream to end");
+        await sleep(4000); // longer than the [slow] answer
+        const late = await codeOf(c.messages(cid));
+        return ok(late.startsWith("404"), `events=${events.slice(-3).join(",")}; stream=${status}; messages afterwards=${late}`);
+      } finally {
+        w.close();
+      }
+    },
+  },
+  {
+    id: "lc-cleanup",
+    title: "File clean-up fails, is retried, and recovers",
+    expect: "with two simulated file-deletion failures the job stays pending with error code EBUSY (no text recorded); retries finish it; the conversation was gone at once all along",
+    run: async () => {
+      const c = lc();
+      const att = await c.uploadAttachment(new Blob([`Fictional lifecycle note ${RUN}`], { type: "text/plain" }), `lifecycle-${RUN}.txt`);
+      const cid = (await c.createConversation(`Lifecycle cleanup ${RUN}`)).id;
+      await c.submit(cid, { message: "Here is a note", attachmentIds: [att.id] });
+      await settled(c, cid);
+      const before = (await dev("")).body;
+      await dev("/cleanup-faults", { failNext: 2 });
+      await c.deleteConversation(cid);
+      const gone = await codeOf(c.messages(cid));
+      const failing = await until(async () => {
+        const s = (await dev("")).body;
+        return s.cleanup.failing > 0 && s.cleanup.lastErrorCode === "EBUSY" && s;
+      }, "the first clean-up attempt to fail");
+      let s = failing;
+      for (let i = 0; i < 5 && s.cleanup.pending > 0; i++) s = (await dev("/cleanup/run", { retryNow: true })).body;
+      return ok(
+        gone.startsWith("404") && s.cleanup.pending === 0 && s.cleanup.done > before.cleanup.done && s.faults.injected >= before.faults.injected + 2,
+        `deleted=${gone}; while failing: pending=${failing.cleanup.pending} code=${failing.cleanup.lastErrorCode}; finally pending=${s.cleanup.pending} done=${s.cleanup.done}; injected failures=${s.faults.injected - before.faults.injected}`,
+      );
+    },
+  },
+  {
+    id: "lc-retention",
+    title: "Retention: dry run, then explicit apply",
+    expect: "a conversation back-dated 40 days is counted by the dry run but NOT deleted until activated; a wrong confirmation count is refused (409); after activation the run deletes it and leaves a recent one alone",
+    run: async () => {
+      const c = lc();
+      await dev("/retention/deactivate", {});
+      const old = await lcConversation(c, ["An old fictional question"]);
+      await settled(c, old);
+      const recent = await lcConversation(c, ["A recent fictional question"]);
+      await settled(c, recent);
+      await dev("/backdate", { conversationId: old, days: 40 });
+      const plan = (await dev("")).body.plan;
+      const dry = (await dev("/retention/run", {})).body;
+      const stillThere = (await codeOf(c.messages(old))) === "ok";
+      const wrong = await dev("/retention/activate", { confirm: plan.total + 1 });
+      const act = await dev("/retention/activate", { confirm: plan.total });
+      const run = (await dev("/retention/run", {})).body;
+      const oldGone = await codeOf(c.messages(old));
+      const recentKept = (await codeOf(c.messages(recent))) === "ok";
+      await dev("/retention/deactivate", {}); // leave the review server in the safe state
+      return ok(
+        plan.status === "not_activated" && plan.counts.conversations >= 1 && dry.sweep.status === "not_activated" && stillThere && wrong.status === 409 && act.status === 200 && run.sweep.conversationsDeleted >= 1 && oldGone.startsWith("404") && recentKept,
+        `dry run: status=${plan.status} would delete ${plan.counts.conversations} conversation(s), total ${plan.total}; run before activation=${dry.sweep.status}, old kept=${stillThere}; wrong count=${wrong.status} ${wrong.body?.error?.code ?? ""}; activate=${act.status}; run deleted=${run.sweep.conversationsDeleted}; old=${oldGone}; recent kept=${recentKept}`,
+      );
+    },
+  },
+];
+
+const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
+  {
+    id: "auth",
+    title: "1. Authentication",
+    intro: "Real token verification. Tokens are signed by the FICTIONAL local identity provider; bad tokens are made on purpose.",
+    checks: AUTH,
+    chat: { project: "review" },
+  },
+  { id: "isolation", title: "2. User isolation", intro: "Conversations and private documents stay with their verified owner.", checks: ISOLATION, chat: { project: "review" } },
+  { id: "documents", title: "3. Document permissions", intro: "Private by default; restricted to users/groups; project-wide only for admins; no overwrite by reusing a source id.", checks: DOCS },
+  { id: "revocation", title: "4. Revocation and history", intro: "After access ends, earlier answers that used the source are no longer sent to the model; what was shown stays, with the citation marked unavailable.", checks: REVOCATION },
+  { id: "adapter", title: "5. Upstream adapter (FAKE upstream)", intro: "Search is delegated to a FAKE stand-in for a project's own search. It verifies a signed assertion and enforces its own permissions.", checks: ADAPTER, chat: { project: "review-adapter" } },
+  {
+    id: "queue",
+    title: "6. Message queue",
+    intro: (
+      <>
+        The server owns the queue: order, Stop, failures and recovery are decided by the API and stored with the conversation (PostgreSQL when the API runs with it; memory mode says
+        &ldquo;not saved&rdquo;). Project <code>review-queue</code> uses the mock model with <strong>development-only fault injection</strong>: put <code>[slow]</code>, <code>[fail]</code>,{" "}
+        <code>[fail-once]</code> or <code>[hold]</code> (25 s pause) in a message. Manual steps are listed under the chat.
+      </>
+    ),
+    checks: QUEUE,
+    chat: { project: QP, persist: true },
+  },
+  {
+    id: "lifecycle",
+    title: "7. Export, deletion and retention",
+    intro: (
+      <>
+        Project <code>review-lifecycle</code>, fictional data only. Export and delete are the real API. <strong>Development-only controls</strong> (simulated file clean-up failures,
+        back-dating a conversation, retention activate/run) exist only when the API runs with <code>CHATBOT_ENV=development</code>; production refuses them at start-up. Deleting
+        cannot recall text already sent to a model provider.
+      </>
+    ),
+    checks: LIFECYCLE,
+    chat: { project: LP, persist: true },
+  },
+];
+
+// ---------------------------------------------------------------------------------------------------------------- UI
+function SectionView({ s }: { s: (typeof SECTIONS)[number] }) {
+  const [results, setResults] = useState<Record<string, Result>>({});
+  const set = (id: string, r: Result) => setResults((prev) => ({ ...prev, [id]: r }));
+  async function run(c: Check) {
+    set(c.id, { state: "running" });
+    try {
+      const r = await c.run();
+      set(c.id, { state: r.pass ? "pass" : "fail", detail: r.detail });
+    } catch (e) {
+      set(c.id, { state: "fail", detail: `error: ${(e as Error).message}` });
+    }
+  }
+  async function runAll() {
+    for (const c of s.checks) await run(c);
+  }
+  const done = s.checks.filter((c) => results[c.id]?.state === "pass" || results[c.id]?.state === "fail");
+  const passed = s.checks.filter((c) => results[c.id]?.state === "pass").length;
+  return (
+    <section id={s.id} data-testid={`review-${s.id}`} style={card}>
+      <h2 style={{ marginTop: 0 }}>{s.title}</h2>
+      <p style={{ color: "#5B6270" }}>{s.intro}</p>
+      <button type="button" data-testid={`run-${s.id}`} onClick={() => void runAll()} style={btn}>
+        Run all checks in this section
+      </button>{" "}
+      {done.length > 0 && (
+        <strong data-testid={`summary-${s.id}`}>
+          {passed}/{s.checks.length} passed
+        </strong>
+      )}
+      <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 10, fontSize: 13 }}>
+        <thead>
+          <tr style={{ textAlign: "left" }}>
+            <th style={th}>Check</th>
+            <th style={th}>Expected</th>
+            <th style={th}>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {s.checks.map((c) => {
+            const r = results[c.id] ?? { state: "idle" };
+            return (
+              <tr key={c.id} data-testid={`check-${c.id}`} data-state={r.state}>
+                <td style={td}>
+                  <button type="button" style={link} onClick={() => void run(c)}>
+                    ▶
+                  </button>{" "}
+                  {c.title}
+                </td>
+                <td style={td}>{c.expect}</td>
+                <td style={{ ...td, color: r.state === "pass" ? "#1F7A44" : r.state === "fail" ? "#B42318" : "#5B6270" }}>
+                  <strong>{r.state === "idle" ? "not run" : r.state.toUpperCase()}</strong>
+                  {r.detail && <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 11, wordBreak: "break-all" }}>{r.detail}</div>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {s.chat && <TryIt project={s.chat.project} section={s.id} persist={s.chat.persist} />}
+    </section>
+  );
+}
+
+/** Manual testing: sign in as a fictional user (token from the dev IdP) and chat. */
+function TryIt({ project, section, persist = false }: { project: string; section: string; persist?: boolean }) {
+  const [user, setUser] = useState<User>("alice");
+  const [variant, setVariant] = useState<"valid" | "short">("valid");
+  const [key, setKey] = useState(0);
+  return (
+    <details style={{ marginTop: 12 }}>
+      <summary style={{ cursor: "pointer" }}>Try it yourself: chat as a fictional user in “{project}”</summary>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "8px 0" }}>
+        <label>
+          User{" "}
+          <select data-testid={`tryit-user-${section}`} value={user} onChange={(e) => (setUser(e.target.value as User), setKey((k) => k + 1))}>
+            {["alice", "bob", "carol", "dana", "mallory"].map((u) => (
+              <option key={u}>{u}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Token{" "}
+          <select value={variant} onChange={(e) => (setVariant(e.target.value as "valid" | "short"), setKey((k) => k + 1))}>
+            <option value="valid">10 minutes</option>
+            <option value="short">20 seconds (to see the reconnect state)</option>
+          </select>
+        </label>
+        <span style={{ color: "#5B6270", fontSize: 12 }}>The list only picks which fictional user the dev IdP signs a token for; the API verifies it.</span>
+      </div>
+      <ChatPanel
+        key={`${user}-${variant}-${key}`}
+        baseUrl={API}
+        projectId={project}
+        getToken={() => token(user, variant)}
+        userId={persist ? user : undefined}
+        persistConversation={persist}
+        style={{ height: 420 }}
+      />
+      {persist && (section === "lifecycle" ? <LifecycleSteps /> : <QueueSteps />)}
+    </details>
+  );
+}
+
+/** Manual steps for the queue section (the chat above keeps its conversation per fictional user in this browser). */
+function QueueSteps() {
+  return (
+    <ol data-testid="queue-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        <strong>Sequential:</strong> send <code>[slow] one</code>, then immediately <code>two</code> and <code>three</code>. They appear under &ldquo;Queued&rdquo; with their
+        position and are answered one at a time, in order.
+      </li>
+      <li>
+        <strong>Stop / Resume:</strong> send <code>[slow] long</code> and <code>next</code>, press Stop. The partial answer stays (&ldquo;Stopped&rdquo;), the banner says
+        Paused, and <code>next</code> waits. Press Resume.
+      </li>
+      <li>
+        <strong>Failure / recovery:</strong> send <code>[fail-once] hi</code> and <code>after</code>. The banner offers Retry and Skip; nothing happens until you choose.
+      </li>
+      <li>
+        <strong>Edit / remove:</strong> while <code>[slow] busy</code> is answered, queue two messages; use ✎ to edit one and × to remove the other.
+      </li>
+      <li>
+        <strong>Refresh:</strong> queue messages behind <code>[slow] x</code> and reload the page (open this section again). The answer and the waiting messages are
+        still there and continue; nothing is answered twice.
+      </li>
+      <li>
+        <strong>Two tabs:</strong> open this page in a second tab with the same user. Messages from either tab join one queue; both tabs show the same state.
+      </li>
+      <li>
+        <strong>Sign-in expiry:</strong> choose &ldquo;20 seconds&rdquo;, send <code>[hold] wait</code> and <code>next</code>, wait 30 s without touching the page. The next message
+        does not start: &ldquo;Your sign-in expired&rdquo;. Press Reconnect, then Resume.
+      </li>
+      <li>
+        <strong>Permission change:</strong> run the &ldquo;Permission change while a message waits&rdquo; check above; evidence is checked when a message starts, not when it was
+        queued.
+      </li>
+    </ol>
+  );
+}
+
+/** Manual steps for the lifecycle section. */
+function LifecycleSteps() {
+  return (
+    <ol data-testid="lifecycle-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        <strong>Export:</strong> send a message, open <em>Conversation ▾</em>, choose <em>Export (JSON)</em> and <em>Export (Markdown)</em>. Two files download
+        (<code>chatbot-conversation-DATE-xxxxxxxx.json/.md</code>); the menu says file contents are not included. Expected: the JSON has your messages, the Markdown reads as a
+        transcript.
+      </li>
+      <li>
+        <strong>Delete with queued messages:</strong> send <code>[slow] long</code>, then <code>two</code> and <code>three</code>. Open the menu, <em>Delete conversation…</em>,
+        confirm. Expected: the dialog warns it cannot be undone; after confirming the chat is empty with &ldquo;Conversation deleted&rdquo;; <code>two</code> and{" "}
+        <code>three</code> are never answered.
+      </li>
+      <li>
+        <strong>Delete during generation, second tab:</strong> open this page in a second tab with the same user, send <code>[hold] wait</code> in one tab and delete it from the
+        other. Expected: both tabs clear; the other one says it was deleted elsewhere; neither reconnects or brings the answer back.
+      </li>
+      <li>
+        <strong>New chat ≠ Delete:</strong> <em>New chat</em> starts an empty conversation and keeps the old one (it is still exportable via the API); only <em>Delete
+        conversation…</em> removes it.
+      </li>
+      <li>
+        <strong>Clean-up failure and recovery:</strong> run the &ldquo;File clean-up fails&rdquo; check. Expected: it shows the job pending with code EBUSY, then 0 pending after
+        retries.
+      </li>
+      <li>
+        <strong>Retention:</strong> run the &ldquo;Retention&rdquo; check. Expected: the dry run counts the back-dated conversation, nothing is deleted before activation, a wrong
+        count is refused, and after activation only the old conversation is gone. The check deactivates retention again at the end.
+      </li>
+    </ol>
+  );
+}
+
+function Review() {
+  const [idp, setIdp] = useState<"checking" | "up" | "down">("checking");
+  useEffect(() => {
+    if (!IDP) return setIdp("down");
+    fetch(`${IDP}/health`)
+      .then((r) => setIdp(r.ok ? "up" : "down"))
+      .catch(() => setIdp("down"));
+  }, []);
+  return (
+    <main style={{ maxWidth: 1100, margin: "0 auto", padding: 20, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", color: "#1A1D23" }}>
+      <h1 style={{ marginBottom: 4 }}>2.3 security, queue and data lifecycle review</h1>
+      <p style={{ marginTop: 0 }}>
+        <strong>Local development page.</strong> Users are fictional. Sign-in tokens are real JWTs signed by the local development identity provider and verified by the
+        real API. Upstream search in section 5 is a <strong>FAKE</strong> service.
+      </p>
+      <p data-testid="review-env" style={{ fontSize: 13, color: "#5B6270" }}>
+        API {API} · dev IdP {IDP || "(not running)"} · FAKE upstream {UPSTREAM || "(not running)"}
+      </p>
+      {idp === "down" && (
+        <p role="alert" style={{ ...card, borderColor: "#C77700" }}>
+          The development identity provider is not running. Run <code>npm run auth:dev-setup</code> once, then restart <code>npm run dev</code>.
+        </p>
+      )}
+      <nav style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+        {SECTIONS.map((s) => (
+          <a key={s.id} href={`#${s.id}`}>
+            {s.title}
+          </a>
+        ))}
+      </nav>
+      {SECTIONS.map((s) => (
+        <SectionView key={s.id} s={s} />
+      ))}
+    </main>
+  );
+}
+
+const card = { background: "#fff", border: "1px solid #E6E8EC", borderRadius: 12, padding: 16, marginBottom: 16 } as const;
+const btn = { background: "#2F6FEB", color: "#fff", border: "none", borderRadius: 8, padding: "6px 12px", cursor: "pointer", font: "inherit" } as const;
+const link = { background: "none", border: "1px solid #E6E8EC", borderRadius: 6, cursor: "pointer", padding: "0 6px" } as const;
+const th = { borderBottom: "1px solid #E6E8EC", padding: "6px 4px" } as const;
+const td = { borderBottom: "1px solid #F0F1F3", padding: "6px 4px", verticalAlign: "top" } as const;
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <Review />
+  </StrictMode>,
+);

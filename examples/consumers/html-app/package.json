@@ -1,0 +1,11 @@
+{
+  "name": "external-chatbot-html-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "FICTIONAL plain-HTML host page that loads the distributed embed artifact from the installed @triple-h/chatbot tarball.",
+  "scripts": {
+    "build": "node copy-embed.mjs",
+    "start": "node serve.mjs"
+  }
+}

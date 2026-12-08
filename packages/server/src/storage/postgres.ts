@@ -1,39 +1,59 @@
 /** Durable storage in PostgreSQL: conversations, messages, attachment metadata, and the pgvector knowledge store. */
 import type { Conversation, Message } from "@triple-h/chatbot/protocol";
 import pg from "pg";
+import type { Reader } from "../auth/permissions.js";
+import { PostgresLifecycleStore } from "../lifecycle/postgres.js";
+import { PostgresQueueStore } from "../queue/postgres.js";
 import { rrf } from "../rag/index.js";
-import type { DocumentInput, KnowledgeStore, StoredChunk } from "../rag/types.js";
-import { publicAttachment } from "./memory.js";
-import type { ConversationStore, NewMessage, Storage, StoredAttachment } from "./types.js";
+import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { publicAttachment, publicMessage } from "./memory.js";
+import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions";
 
 export class PostgresConversationStore implements ConversationStore {
   readonly persistence = { mode: "postgres", durable: true } as const;
 
   constructor(private readonly pool: pg.Pool) {}
 
-  async createConversation(projectId: string, userId: string, title: string): Promise<Conversation> {
+  async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
+    const params = [owner.tenantId, owner.projectId, owner.subject, title, clientRequestId ?? null];
+    if (clientRequestId) {
+      // idempotent: a repeated request (same owner + key) returns the conversation the first one created
+      const { rows } = await this.pool.query(
+        `INSERT INTO conversations (tenant_id, project_id, user_id, title, client_request_id) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tenant_id, project_id, user_id, client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING
+         RETURNING id, project_id, title, created_at, updated_at`,
+        params,
+      );
+      if (rows[0]) return toConversation(rows[0]);
+      const again = await this.pool.query(
+        "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 AND client_request_id = $4",
+        [owner.tenantId, owner.projectId, owner.subject, clientRequestId],
+      );
+      return toConversation(again.rows[0]);
+    }
     const { rows } = await this.pool.query(
-      "INSERT INTO conversations (project_id, user_id, title) VALUES ($1, $2, $3) RETURNING id, project_id, title, created_at, updated_at",
-      [projectId, userId, title],
+      "INSERT INTO conversations (tenant_id, project_id, user_id, title) VALUES ($1, $2, $3, $4) RETURNING id, project_id, title, created_at, updated_at",
+      params.slice(0, 4),
     );
     return toConversation(rows[0]);
   }
 
-  async getConversation(projectId: string, userId: string, id: string): Promise<Conversation | null> {
+  async getConversation(owner: Owner, id: string): Promise<Conversation | null> {
     if (!UUID.test(id)) return null;
     const { rows } = await this.pool.query(
-      "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE id = $1 AND project_id = $2 AND user_id = $3",
-      [id, projectId, userId],
+      "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4",
+      [id, owner.tenantId, owner.projectId, owner.subject],
     );
     return rows[0] ? toConversation(rows[0]) : null;
   }
 
-  async listConversations(projectId: string, userId: string, limit = 50): Promise<Conversation[]> {
+  async listConversations(owner: Owner, limit = 50): Promise<Conversation[]> {
     const { rows } = await this.pool.query(
-      "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE project_id = $1 AND user_id = $2 ORDER BY updated_at DESC LIMIT $3",
-      [projectId, userId, limit],
+      "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 ORDER BY updated_at DESC LIMIT $4",
+      [owner.tenantId, owner.projectId, owner.subject, limit],
     );
     return rows.map(toConversation);
   }
@@ -44,13 +64,13 @@ export class PostgresConversationStore implements ConversationStore {
       await client.query("BEGIN");
       const { rows } = await client.query(
         `INSERT INTO messages (conversation_id, role, content, citations, attachment_ids, status)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, conversation_id, role, content, citations, attachment_ids, status, created_at`,
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${MSG_COLS}`,
         [m.conversationId, m.role, m.content, m.citations ? JSON.stringify(m.citations) : null, m.attachmentIds ?? [], m.status ?? "complete"],
       );
       await client.query("UPDATE conversations SET updated_at = now() WHERE id = $1", [m.conversationId]);
       await client.query("COMMIT");
       const [msg] = await this.withAttachments(rows);
-      return msg;
+      return publicMessage(msg);
     } catch (e) {
       await client.query("ROLLBACK");
       throw e;
@@ -59,18 +79,18 @@ export class PostgresConversationStore implements ConversationStore {
     }
   }
 
-  async updateMessage(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status">>): Promise<void> {
+  async updateMessage(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status">> & { provenance?: Provenance; sourceRefs?: string[] }): Promise<void> {
     await this.pool.query(
-      `UPDATE messages SET content = COALESCE($2, content), citations = COALESCE($3, citations), status = COALESCE($4, status) WHERE id = $1`,
-      [id, patch.content ?? null, patch.citations ? JSON.stringify(patch.citations) : null, patch.status ?? null],
+      `UPDATE messages SET content = COALESCE($2, content), citations = COALESCE($3, citations), status = COALESCE($4, status),
+         provenance = COALESCE($5, provenance), source_refs = COALESCE($6, source_refs) WHERE id = $1`,
+      [id, patch.content ?? null, patch.citations ? JSON.stringify(patch.citations) : null, patch.status ?? null, patch.provenance ?? null, patch.sourceRefs ?? null],
     );
   }
 
-  async listMessages(conversationId: string, limit?: number): Promise<Message[]> {
+  async listMessages(conversationId: string, limit?: number): Promise<StoredMessage[]> {
     const { rows } = await this.pool.query(
       `SELECT * FROM (
-         SELECT id, conversation_id, role, content, citations, attachment_ids, status, created_at
-         FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT $2
+         SELECT ${MSG_COLS} FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT $2
        ) recent ORDER BY created_at ASC`,
       [conversationId, limit ?? 10_000],
     );
@@ -79,42 +99,24 @@ export class PostgresConversationStore implements ConversationStore {
 
   async saveAttachment(a: StoredAttachment): Promise<void> {
     await this.pool.query(
-      `INSERT INTO attachments (id, project_id, user_id, name, content_type, size_bytes, storage_key, extracted_text)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [a.id, a.projectId, a.userId, a.name, a.contentType, a.sizeBytes, a.storageKey, a.extractedText ?? null],
+      `INSERT INTO attachments (id, tenant_id, project_id, user_id, name, content_type, size_bytes, storage_key, extracted_text)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [a.id, a.tenantId, a.projectId, a.userId, a.name, a.contentType, a.sizeBytes, a.storageKey, a.extractedText ?? null],
     );
   }
 
-  async getAttachments(projectId: string, userId: string, ids: string[]): Promise<StoredAttachment[]> {
+  async getAttachments(owner: Owner, ids: string[]): Promise<StoredAttachment[]> {
     const valid = ids.filter((id) => UUID.test(id));
     if (!valid.length) return [];
     const { rows } = await this.pool.query(
-      "SELECT * FROM attachments WHERE id = ANY($1::uuid[]) AND project_id = $2 AND user_id = $3",
-      [valid, projectId, userId],
+      "SELECT * FROM attachments WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND project_id = $3 AND user_id = $4",
+      [valid, owner.tenantId, owner.projectId, owner.subject],
     );
     return rows.map(toAttachment);
   }
 
-  private async withAttachments(rows: any[]): Promise<Message[]> {
-    const ids = [...new Set(rows.flatMap((r) => r.attachment_ids ?? []))];
-    const byId = new Map<string, StoredAttachment>();
-    if (ids.length) {
-      const res = await this.pool.query("SELECT * FROM attachments WHERE id = ANY($1::uuid[])", [ids]);
-      for (const r of res.rows) byId.set(r.id, toAttachment(r));
-    }
-    return rows.map((r) => {
-      const attachments = (r.attachment_ids ?? []).map((id: string) => byId.get(id)).filter(Boolean).map((a: StoredAttachment) => publicAttachment(a));
-      return {
-        id: r.id,
-        conversationId: r.conversation_id,
-        role: r.role,
-        content: r.content,
-        citations: r.citations ?? undefined,
-        attachments: attachments.length ? attachments : undefined,
-        status: r.status,
-        createdAt: new Date(r.created_at).toISOString(),
-      };
-    });
+  private withAttachments(rows: any[]): Promise<StoredMessage[]> {
+    return withAttachments(this.pool, rows);
   }
 
   async close(): Promise<void> {
@@ -122,29 +124,50 @@ export class PostgresConversationStore implements ConversationStore {
   }
 }
 
+/**
+ * The read permission as SQL. MUST match auth/permissions.ts canRead (tests run the same cases against both).
+ * `d` is the documents alias; parameters: $t tenant, $p project, $s subject, $g groups (text[]).
+ */
+function readableSql(t: number, p: number, s: number, g: number): string {
+  return `d.tenant_id = $${t} AND d.project_id = $${p} AND (
+      d.visibility = 'project'
+      OR (d.visibility IN ('private', 'restricted') AND d.owner_subject = $${s})
+      OR (d.visibility = 'restricted' AND ($${s} = ANY (d.grant_users) OR d.grant_groups && $${g}::text[])))`;
+}
+
+const DOC_COLS = `d.id, d.tenant_id, d.project_id, d.namespace, d.source_id, d.title, d.url, d.owner_subject, d.visibility,
+  d.grant_users, d.grant_groups, d.updated_at, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id)::int AS chunks`;
+
 export class PostgresKnowledgeStore implements KnowledgeStore {
   constructor(private readonly pool: pg.Pool) {}
 
-  async upsertDocument(projectId: string, doc: DocumentInput, pieces: string[], vectors: number[][], model: string) {
+  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: string[], vectors: number[][], model: string) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      const acl = access ?? { visibility: "private", grantUsers: [], grantGroups: [] };
+      // ON CONFLICT is limited to the caller's own namespace (unique key includes it). The owner never changes.
       const { rows } = await client.query(
-        `INSERT INTO documents (project_id, source_id, title, url) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (project_id, source_id) DO UPDATE SET title = EXCLUDED.title, url = EXCLUDED.url, updated_at = now()
-         RETURNING id`,
-        [projectId, doc.sourceId, doc.title, doc.url ?? null],
+        `INSERT INTO documents (tenant_id, project_id, namespace, source_id, title, url, owner_subject, visibility, grant_users, grant_groups, classification)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'owned')
+         ON CONFLICT (tenant_id, project_id, namespace, source_id) DO UPDATE SET
+           title = EXCLUDED.title, url = EXCLUDED.url, updated_at = now(),
+           visibility = CASE WHEN $11 THEN EXCLUDED.visibility ELSE documents.visibility END,
+           grant_users = CASE WHEN $11 THEN EXCLUDED.grant_users ELSE documents.grant_users END,
+           grant_groups = CASE WHEN $11 THEN EXCLUDED.grant_groups ELSE documents.grant_groups END
+         RETURNING id, (xmax = 0) AS created`,
+        [target.tenantId, target.projectId, target.namespace, doc.sourceId, doc.title, doc.url ?? null, target.ownerSubject, acl.visibility, acl.grantUsers, acl.grantGroups, access !== null],
       );
       const documentId: string = rows[0].id;
       await client.query("DELETE FROM chunks WHERE document_id = $1", [documentId]);
       for (let i = 0; i < pieces.length; i++) {
         await client.query(
-          "INSERT INTO chunks (document_id, project_id, ordinal, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5::vector, $6)",
-          [documentId, projectId, i, pieces[i], toVector(vectors[i]), model],
+          "INSERT INTO chunks (document_id, tenant_id, project_id, ordinal, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5, $6::vector, $7)",
+          [documentId, target.tenantId, target.projectId, i, pieces[i], toVector(vectors[i]), model],
         );
       }
       await client.query("COMMIT");
-      return { documentId, chunks: pieces.length };
+      return { documentId, chunks: pieces.length, created: !!rows[0].created };
     } catch (e) {
       await client.query("ROLLBACK");
       throw e;
@@ -153,31 +176,60 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
     }
   }
 
-  async search(projectId: string, query: string, vector: number[], model: string, topK: number): Promise<StoredChunk[]> {
+  async findBySource(target: WriteTarget, sourceId: string): Promise<StoredDocument | null> {
+    const { rows } = await this.pool.query(
+      `SELECT ${DOC_COLS} FROM documents d WHERE d.tenant_id = $1 AND d.project_id = $2 AND d.namespace = $3 AND d.source_id = $4`,
+      [target.tenantId, target.projectId, target.namespace, sourceId],
+    );
+    return rows[0] ? toDocument(rows[0]) : null;
+  }
+
+  async getDocument(tenantId: string, projectId: string, id: string): Promise<StoredDocument | null> {
+    if (!UUID.test(id)) return null;
+    const { rows } = await this.pool.query(`SELECT ${DOC_COLS} FROM documents d WHERE d.id = $1 AND d.tenant_id = $2 AND d.project_id = $3`, [id, tenantId, projectId]);
+    return rows[0] ? toDocument(rows[0]) : null;
+  }
+
+  async readText(id: string, maxChars: number): Promise<string> {
+    const { rows } = await this.pool.query("SELECT content FROM chunks WHERE document_id = $1 ORDER BY ordinal", [id]);
+    return rows.map((r) => r.content).join("\n\n").slice(0, maxChars);
+  }
+
+  async listReadable(reader: Reader, limit: number): Promise<StoredDocument[]> {
+    const { rows } = await this.pool.query(
+      `SELECT ${DOC_COLS} FROM documents d WHERE ${readableSql(1, 2, 3, 4)} ORDER BY d.updated_at DESC LIMIT $5`,
+      [reader.tenantId, reader.projectId, reader.subject, reader.groups, limit],
+    );
+    return rows.map(toDocument);
+  }
+
+  async search(reader: Reader, query: string, vector: number[], model: string, topK: number): Promise<StoredChunk[]> {
     const cols = "c.id, c.document_id, c.content, d.source_id, d.title, d.url";
+    const scope = [reader.tenantId, reader.projectId, reader.subject, reader.groups];
+    // Every candidate list applies the same permission filter in WHERE, before its LIMIT.
     const byVector = await this.pool.query(
-      `SELECT ${cols}, 1 - (c.embedding <=> $3::vector) AS score
+      `SELECT ${cols}, 1 - (c.embedding <=> $6::vector) AS score
        FROM chunks c JOIN documents d ON d.id = c.document_id
-       WHERE c.project_id = $1 AND c.embedding_model = $2
-       ORDER BY c.embedding <=> $3::vector LIMIT 20`,
-      [projectId, model, toVector(vector)],
+       WHERE c.tenant_id = $1 AND c.project_id = $2 AND c.embedding_model = $5 AND ${readableSql(1, 2, 3, 4)}
+       ORDER BY c.embedding <=> $6::vector LIMIT 20`,
+      [...scope, model, toVector(vector)],
     );
     const byWords = await this.pool.query(
       `SELECT ${cols}, ts_rank(c.tsv, q) AS score
-       FROM chunks c JOIN documents d ON d.id = c.document_id, plainto_tsquery('simple', $2) q
-       WHERE c.project_id = $1 AND c.tsv @@ q
+       FROM chunks c JOIN documents d ON d.id = c.document_id, plainto_tsquery('simple', $5) q
+       WHERE c.tenant_id = $1 AND c.project_id = $2 AND c.tsv @@ q AND ${readableSql(1, 2, 3, 4)}
        ORDER BY score DESC LIMIT 20`,
-      [projectId, query],
+      [...scope, query],
     );
     // a keyword-only query (to_tsquery of OR'd words) catches partial matches plainto_tsquery (AND) misses
     const words = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 1))].slice(0, 12);
     const byAnyWord = words.length
       ? await this.pool.query(
           `SELECT ${cols}, ts_rank(c.tsv, q) AS score
-           FROM chunks c JOIN documents d ON d.id = c.document_id, to_tsquery('simple', $2) q
-           WHERE c.project_id = $1 AND c.tsv @@ q
+           FROM chunks c JOIN documents d ON d.id = c.document_id, to_tsquery('simple', $5) q
+           WHERE c.tenant_id = $1 AND c.project_id = $2 AND c.tsv @@ q AND ${readableSql(1, 2, 3, 4)}
            ORDER BY score DESC LIMIT 20`,
-          [projectId, words.map((w) => w.replace(/'/g, "")).join(" | ")],
+          [...scope, words.map((w) => w.replace(/'/g, "")).join(" | ")],
         )
       : { rows: [] };
     const vectorRows = byVector.rows.filter((r) => Number(r.score) > 0.05);
@@ -186,28 +238,104 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
       .map(({ item, score }) => ({ documentId: item.document_id, sourceId: item.source_id, title: item.title, url: item.url ?? undefined, content: item.content, score }));
   }
 
-  async deleteDocument(projectId: string, sourceId: string): Promise<boolean> {
-    const res = await this.pool.query("DELETE FROM documents WHERE project_id = $1 AND source_id = $2", [projectId, sourceId]);
+  async readableDocumentIds(reader: Reader, ids: string[]): Promise<Set<string>> {
+    const valid = [...new Set(ids.filter((id) => UUID.test(id)))];
+    if (!valid.length) return new Set();
+    const { rows } = await this.pool.query(`SELECT d.id FROM documents d WHERE d.id = ANY($5::uuid[]) AND ${readableSql(1, 2, 3, 4)}`, [
+      reader.tenantId,
+      reader.projectId,
+      reader.subject,
+      reader.groups,
+      valid,
+    ]);
+    return new Set(rows.map((r) => r.id as string));
+  }
+
+  async setAccess(tenantId: string, projectId: string, id: string, access: AccessUpdate): Promise<void> {
+    await this.pool.query(
+      "UPDATE documents SET visibility = $4, grant_users = $5, grant_groups = $6, updated_at = now() WHERE id = $1 AND tenant_id = $2 AND project_id = $3",
+      [id, tenantId, projectId, access.visibility, access.grantUsers, access.grantGroups],
+    );
+  }
+
+  async deleteDocument(tenantId: string, projectId: string, id: string): Promise<boolean> {
+    if (!UUID.test(id)) return false;
+    const res = await this.pool.query("DELETE FROM documents WHERE id = $1 AND tenant_id = $2 AND project_id = $3", [id, tenantId, projectId]);
     return (res.rowCount ?? 0) > 0;
   }
 }
 
 export function createPostgresStorage(databaseUrl: string): { storage: Storage; pool: pg.Pool } {
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
-  return { storage: { conversations: new PostgresConversationStore(pool), knowledge: new PostgresKnowledgeStore(pool) }, pool };
+  const queue = new PostgresQueueStore(pool, databaseUrl);
+  const conversations = new PostgresConversationStore(pool);
+  const close = conversations.close.bind(conversations);
+  // closing the storage closes the queue's LISTEN connection as well
+  conversations.close = async () => {
+    await queue.close();
+    await close();
+  };
+  return { storage: { conversations, knowledge: new PostgresKnowledgeStore(pool), queue, lifecycle: new PostgresLifecycleStore(pool) }, pool };
+}
+
+type Queryable = Pick<pg.Pool, "query"> | pg.PoolClient;
+
+/** Message rows -> StoredMessage, with their attachments' public metadata (also used by lifecycle/postgres.ts). */
+export async function withAttachments(db: Queryable, rows: any[]): Promise<StoredMessage[]> {
+  const ids = [...new Set(rows.flatMap((r) => r.attachment_ids ?? []))];
+  const byId = new Map<string, StoredAttachment>();
+  if (ids.length) {
+    const res = await db.query("SELECT * FROM attachments WHERE id = ANY($1::uuid[])", [ids]);
+    for (const r of res.rows) byId.set(r.id, toAttachment(r));
+  }
+  return rows.map((r) => {
+    const attachments = (r.attachment_ids ?? []).map((id: string) => byId.get(id)).filter(Boolean).map((a: StoredAttachment) => publicAttachment(a));
+    return {
+      id: r.id,
+      conversationId: r.conversation_id,
+      role: r.role,
+      content: r.content,
+      citations: r.citations ?? undefined,
+      attachments: attachments.length ? attachments : undefined,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+      provenance: r.provenance,
+      sourceRefs: r.source_refs ?? [],
+      actions: r.actions ?? undefined,
+    };
+  });
 }
 
 function toVector(v: number[]): string {
   return `[${v.map((x) => (Number.isFinite(x) ? x : 0)).join(",")}]`;
 }
 
-function toConversation(r: any): Conversation {
+export function toConversation(r: any): Conversation {
   return { id: r.id, projectId: r.project_id, title: r.title, createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString() };
+}
+
+function toDocument(r: any): StoredDocument {
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    projectId: r.project_id,
+    namespace: r.namespace,
+    sourceId: r.source_id,
+    title: r.title,
+    url: r.url ?? undefined,
+    ownerSubject: r.owner_subject,
+    visibility: r.visibility,
+    grantUsers: r.grant_users ?? [],
+    grantGroups: r.grant_groups ?? [],
+    chunks: r.chunks ?? 0,
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
 }
 
 function toAttachment(r: any): StoredAttachment {
   return {
     id: r.id,
+    tenantId: r.tenant_id,
     projectId: r.project_id,
     userId: r.user_id,
     name: r.name,

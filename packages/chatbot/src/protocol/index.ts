@@ -13,14 +13,78 @@
  *   POST /v1/projects/:projectId/chat            -> ChatResponse (single shot)
  *   POST /v1/projects/:projectId/chat/stream     -> text/event-stream of StreamEvent
  *   POST /v1/projects/:projectId/attachments     -> AttachmentRef (multipart, field "file")
- *   POST /v1/projects/:projectId/documents       -> { documentId, chunks } (RAG ingest, when enabled)
+ *   GET  /v1/projects/:projectId/me              -> Identity (the verified caller)
+ *   GET  /v1/projects/:projectId/documents       -> { documents: DocumentInfo[] } (readable by the caller)
+ *   POST /v1/projects/:projectId/documents       -> DocumentInfo (RAG ingest, when enabled; owner-private by default)
+ *   GET  /v1/projects/:projectId/documents/:id   -> DocumentInfo + preview (access re-checked on every open)
+ *   PATCH/v1/projects/:projectId/documents/:id/access -> DocumentInfo (owner/admin only)
+ *   DELETE /v1/projects/:projectId/documents/:id -> 204
  *   POST /v1/projects/:projectId/search          -> { results: Citation[] }
+ *
+ * Message queue (server-authoritative; see docs/PROTOCOL.md "Message queue"):
+ *   GET    …/conversations/:cid/queue                      -> QueueSnapshot
+ *   POST   …/conversations/:cid/queue                      -> SubmitResponse (idempotent by clientSubmissionId)
+ *   PATCH  …/conversations/:cid/queue/items/:itemId        -> QueueItem (edit a pending item; needs its version)
+ *   DELETE …/conversations/:cid/queue/items/:itemId?version=n -> QueueItem (remove a pending item)
+ *   POST   …/conversations/:cid/queue/clear                -> { cancelled, snapshot }
+ *   POST   …/conversations/:cid/queue/stop | resume        -> QueueSnapshot
+ *   POST   …/conversations/:cid/queue/items/:itemId/retry | skip -> QueueSnapshot
+ *   GET    …/conversations/:cid/events                     -> text/event-stream of ConversationEvent
+ *
+ * Conversation data lifecycle (2.3; see docs/DATA_LIFECYCLE.md):
+ *   GET    …/conversations/:cid/export?format=json|markdown -> a download (ConversationExport as JSON, or Markdown)
+ *   DELETE …/conversations/:cid                             -> ConversationDeleteResponse (owner only; 404 otherwise)
+ *
+ * Authentication: verified projects need `Authorization: Bearer <short-lived user token>` (or a trusted backend's
+ * delegation). `x-chatbot-user` is only read by projects in explicit demo mode. See docs/SECURITY.md.
  */
 
 export const PROTOCOL_VERSION = "2" as const;
 
-/** Header carrying the host application's user id. Identification only — see docs/SECURITY.md. */
+/**
+ * Header carrying a user id for projects in DEMO identity mode only. It is never authentication and verified projects
+ * ignore it. See docs/SECURITY.md.
+ */
 export const USER_HEADER = "x-chatbot-user";
+
+/** How a project establishes who is calling. "demo" is unauthenticated and only allowed in development. */
+export interface AuthInfo {
+  mode: "demo" | "verified";
+  /** Ways a verified project accepts identity: user tokens (jwt) and/or trusted host backends (service). */
+  methods: ("jwt" | "service")[];
+}
+
+/** The caller as the server verified it (GET /v1/projects/:id/me). */
+export interface Identity {
+  subject: string;
+  tenantId: string;
+  projectId: string;
+  roles: string[];
+  groups: string[];
+  method: "jwt" | "delegated" | "service" | "demo";
+  /** True when the identity is an unverified demo identity. */
+  demo: boolean;
+}
+
+export type DocumentVisibility = "private" | "restricted" | "project";
+
+export interface DocumentInfo {
+  id: string;
+  sourceId: string;
+  title: string;
+  url?: string;
+  visibility: DocumentVisibility;
+  /** Present only for the document's owner or a manager. */
+  grants?: { users: string[]; groups: string[] };
+  /** The caller owns this document. */
+  owned: boolean;
+  /** The caller may replace, share, unshare or delete it. */
+  canManage: boolean;
+  chunks?: number;
+  updatedAt?: string;
+  /** Only on GET /documents/:id: the start of the text, after the access check. */
+  preview?: string;
+}
 
 export type Language = "en" | "ko";
 
@@ -38,6 +102,7 @@ export interface ProjectInfo {
     persistence: PersistenceInfo;
   };
   provider: { kind: string; model?: string };
+  auth: AuthInfo;
 }
 
 export interface PersistenceInfo {
@@ -52,6 +117,8 @@ export interface HealthResponse {
   protocol: typeof PROTOCOL_VERSION;
   persistence: PersistenceInfo;
   projects: string[];
+  /** Deployment mode, and which projects run with unverified demo identity (always empty in production). */
+  auth: { environment: "development" | "production"; demoProjects: string[] };
 }
 
 export interface Conversation {
@@ -72,7 +139,13 @@ export interface Message {
   citations?: Citation[];
   attachments?: AttachmentRef[];
   createdAt: string;
-  status?: "complete" | "interrupted" | "error";
+  /**
+   * complete; streaming (an answer being generated now); cancelled (stopped by the user, partial text kept);
+   * interrupted (the outcome could not be established, for example the server stopped mid-answer); error.
+   */
+  status?: "complete" | "streaming" | "cancelled" | "interrupted" | "error";
+  /** Actions offered with a completed answer (already sanitized; hosts still only run them on click). 2.2+. */
+  actions?: ChatAction[];
 }
 
 export interface Citation {
@@ -83,6 +156,10 @@ export interface Citation {
   snippet: string;
   url?: string;
   score?: number;
+  /** Built-in knowledge: the document id, for opening the source (GET /documents/:id re-checks access). */
+  documentId?: string;
+  /** False when the caller can no longer open this source; its snippet is then removed. */
+  available?: boolean;
 }
 
 export interface AttachmentRef {
@@ -113,6 +190,11 @@ export interface ChatRequest {
   context?: { path?: string; locale?: string; [key: string]: unknown };
   /** Ask the backend to search the project's knowledge (default: project setting). */
   useKnowledge?: boolean;
+  /**
+   * Idempotency key for this submission (any unique string up to 100 characters, for example a UUID). Sending the same
+   * key again returns the original item instead of a second answer. Generated by the server when omitted.
+   */
+  clientSubmissionId?: string;
 }
 
 export interface ChatResponse {
@@ -125,8 +207,13 @@ export interface ErrorBody {
   error: { code: string; message: string; retryable?: boolean };
 }
 
-/** Server-Sent Event payloads, in the order they normally arrive: start, citations?, token*, action*, done | error. */
+/**
+ * Server-Sent Event payloads of POST /chat/stream, in the order they normally arrive:
+ * queued, start, citations?, token*, action*, done | error. The answer is generated by the server's queue: closing this
+ * stream does NOT stop it (use POST …/queue/stop).
+ */
 export type StreamEvent =
+  | { event: "queued"; data: { conversationId: string; itemId: string; position: number; clientSubmissionId: string; created: boolean } }
   | { event: "start"; data: { conversationId: string; userMessageId: string; messageId: string; provider: string; model?: string } }
   | { event: "citations"; data: { citations: Citation[] } }
   | { event: "token"; data: { delta: string } }
@@ -135,6 +222,170 @@ export type StreamEvent =
   | { event: "error"; data: { code: string; message: string; retryable?: boolean } };
 
 export type StreamEventName = StreamEvent["event"];
+
+// --- server-authoritative message queue (see docs/PROTOCOL.md "Message queue") ------------------------------------------
+
+/**
+ * queued      waiting; may be edited or removed
+ * running     claimed by a worker; an answer is being generated
+ * completed   answered
+ * failed      the answer failed (the outcome is known); waits for retry or skip
+ * cancelled   removed before it ran, or stopped while running (partial text kept)
+ * interrupted the server lost the run after the model was called, so the outcome is unknown; never repeated
+ *             automatically; waits for retry or skip
+ */
+export type QueueItemState = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+
+/** idle: nothing running, pending items start automatically; running: an answer is being generated; paused: waits for Resume. */
+export type ConversationQueueState = "idle" | "running" | "paused";
+
+/**
+ * stopped       the user pressed Stop
+ * failed        an answer failed
+ * auth_required the owner's authorization lapsed before the next item could start (sign in again, then Resume)
+ * recovery      a run was lost (for example a server restart) after the model was called: decide retry or skip
+ */
+export type QueuePauseReason = "stopped" | "failed" | "auth_required" | "recovery";
+
+export interface QueueItem {
+  id: string;
+  conversationId: string;
+  clientSubmissionId: string;
+  /** Submission order within the conversation (stable, server-assigned). */
+  position: number;
+  state: QueueItemState;
+  content: string;
+  attachmentIds: string[];
+  /** Optimistic-concurrency version: send it back with edit, remove, retry and skip. */
+  version: number;
+  /** Number of answer attempts started for this item. */
+  attempts: number;
+  userMessageId?: string;
+  answerMessageId?: string;
+  error?: { code: string; message: string };
+  /** A failed or interrupted item that waits for Retry or Skip. */
+  needsDecision: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** The authoritative queue state of one conversation (GET …/queue, and the `snapshot` event). */
+export interface QueueSnapshot {
+  conversationId: string;
+  state: ConversationQueueState;
+  pauseReason?: QueuePauseReason;
+  /** Human-readable reason for a pause (safe to show). */
+  pauseMessage?: string;
+  /** Increases on every change of the queue or its items. */
+  version: number;
+  /** Most pending items the server accepts for this conversation. */
+  limit: number;
+  /** Items waiting to run, in submission order. */
+  pending: QueueItem[];
+  /** The item being answered now, with the answer text generated so far. */
+  active?: { item: QueueItem; runId: string; messageId?: string; text: string; cancelRequested: boolean };
+  /** Failed or interrupted items waiting for a decision (Retry or Skip). */
+  attention: QueueItem[];
+  /** False in memory demo mode: the queue is lost when the server stops. */
+  durable: boolean;
+  /** Until when the owner's last verified authorization lets queued items start. */
+  authValidUntil?: string;
+}
+
+export interface SubmitResponse {
+  item: QueueItem;
+  /** False when this clientSubmissionId was already accepted: the original item is returned, nothing new is queued. */
+  created: boolean;
+  snapshot: QueueSnapshot;
+}
+
+/** Events of GET …/conversations/:id/events. Token offsets let clients drop text they already have after a reconnect. */
+export type ConversationEvent =
+  | { event: "snapshot"; data: QueueSnapshot }
+  | { event: "run.started"; data: { runId: string; itemId: string; userMessageId: string; messageId: string } }
+  | { event: "run.citations"; data: { runId: string; messageId: string; citations: Citation[] } }
+  | { event: "run.token"; data: { runId: string; messageId: string; offset: number; delta: string } }
+  | { event: "run.action"; data: { runId: string; messageId: string; action: ChatAction } }
+  | { event: "run.finished"; data: { runId: string; itemId: string; messageId: string; state: QueueItemState } }
+  /** The token that opened this stream expired: reconnect with a new one. */
+  | { event: "auth_expired"; data: Record<string, never> }
+  /** The conversation was deleted (in this or another tab, or by retention). The stream ends; do not reconnect. 2.3+. */
+  | { event: "conversation.deleted"; data: { conversationId: string } };
+
+// --- conversation data lifecycle (2.3) -----------------------------------------------------------------------------------
+
+export type ExportFormat = "json" | "markdown";
+export const EXPORT_FORMAT_ID = "triple-h-chatbot.conversation-export" as const;
+
+/** An attachment as exported: metadata only. File contents are never part of an export. */
+export interface ExportedAttachment {
+  id: string;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  contentIncluded: false;
+}
+
+/**
+ * A citation as exported. `available: false` means the caller can no longer open the source: its excerpt is removed
+ * (the same rule as GET …/messages). Excerpts are never added beyond what the citation itself showed.
+ */
+export interface ExportedCitation {
+  index: number;
+  title: string;
+  sourceId: string;
+  url?: string;
+  snippet?: string;
+  available: boolean;
+}
+
+export interface ExportedMessage {
+  id: string;
+  role: Role;
+  /** complete, streaming (being generated when exported), cancelled (stopped), interrupted, error. */
+  status: NonNullable<Message["status"]>;
+  createdAt: string;
+  content: string;
+  citations?: ExportedCitation[];
+  attachments?: ExportedAttachment[];
+  /** Actions that were offered with the answer: INERT history. Importing or viewing an export never runs them. */
+  recordedActions?: { inert: true; action: ChatAction }[];
+  /** Why an answer failed or was interrupted. */
+  error?: { code: string; message: string };
+}
+
+/** GET …/conversations/:cid/export?format=json. Version 1. */
+export interface ConversationExport {
+  format: typeof EXPORT_FORMAT_ID;
+  version: 1;
+  exportedAt: string;
+  /** Plain-language notes about what the export does and does not contain. */
+  notices: { attachments: string; actions: string; citations: string; modelInput: string };
+  conversation: Conversation;
+  queue: { state: ConversationQueueState; pauseReason?: QueuePauseReason };
+  messages: ExportedMessage[];
+  /** Messages that were submitted but never answered: still waiting, or removed/cleared before they ran. */
+  unansweredSubmissions: { position: number; state: QueueItemState; content: string; attachments: ExportedAttachment[]; createdAt: string; error?: { code: string; message: string } }[];
+}
+
+/** DELETE …/conversations/:cid. */
+export interface ConversationDeleteResponse {
+  conversationId: string;
+  deleted: true;
+  /** The same owner had already deleted it (a repeated request; nothing else happened). */
+  alreadyDeleted: boolean;
+  /** Answers that were being generated and were stopped. Text already sent to a model provider cannot be recalled. */
+  stoppedAnswers: number;
+  /** Attachments deleted with the conversation (their files are removed by a background clean-up job). */
+  attachmentsDeleted: number;
+  /** Attachments kept because another of your conversations still uses them. */
+  attachmentsKept: number;
+}
+
+/** Serialize a conversation event (with an SSE id) in the format SSEParser reads. */
+export function formatConversationEvent(e: ConversationEvent, id?: string): string {
+  return `${id ? `id: ${id}\n` : ""}event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`;
+}
 
 const SAFE_UI_COMMAND = /^[a-z][a-z0-9_]{0,63}$/;
 

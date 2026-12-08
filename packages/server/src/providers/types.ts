@@ -1,4 +1,5 @@
 import type { Citation, Language } from "@triple-h/chatbot/protocol";
+import type { Principal } from "../auth/types.js";
 import type { ProjectConfig } from "../projects.js";
 
 export interface PromptMessage {
@@ -9,7 +10,10 @@ export interface PromptMessage {
 export interface ProviderInput {
   project: ProjectConfig;
   conversationId: string;
+  /** The verified subject (same as principal.subject). */
   userId: string;
+  /** The verified caller. Adapters use it to mint upstream assertions; never read identity from anywhere else. */
+  principal: Principal;
   /** The user's message as typed. */
   query: string;
   language: Language;

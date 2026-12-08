@@ -4,7 +4,10 @@
  *
  * Generic request body (formats "json" and "sse-text"):
  *   { projectId, conversationId, userId, message, language, history: [{role, content}], citations, context }
+ * userId is informational: an upstream that holds per-user data must take identity from the signed assertion in
+ * Authorization (provider.identity "signed-assertion"; see auth/assertion.ts), never from the body.
  */
+import { upstreamIdentityHeaders } from "../auth/assertion.js";
 import type { ProviderConfig } from "../projects.js";
 import { chunk } from "./mock.js";
 import { ensureOk, fetchWithTimeout, getPath, readSSE, resolveHeaders } from "./http-util.js";
@@ -23,7 +26,14 @@ export class HttpBackendProvider implements ChatProvider {
 
   async *stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk> {
     const c = this.config;
-    const headers = { "content-type": "application/json", ...resolveHeaders(c.headers) };
+    let identity: Record<string, string>;
+    try {
+      // The upstream learns the user ONLY from this assertion (signed for its audience). The browser's token is never sent.
+      identity = await upstreamIdentityHeaders(c.identity, input.principal, "chat");
+    } catch (e) {
+      throw new ProviderError(`Could not create the upstream identity assertion: ${(e as Error).message}`, "upstream_identity_failed");
+    }
+    const headers = { "content-type": "application/json", ...resolveHeaders(c.headers), ...identity };
     const timeout = c.timeoutMs ?? 120_000;
 
     if (c.format === "legacy-talk") {

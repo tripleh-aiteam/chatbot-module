@@ -24,7 +24,7 @@ export function ChatWidget({ position = "bottom-right", defaultOpen = false, wid
           {...panel}
           style={{ width: `min(${width}px, calc(100vw - 40px))`, height: `min(${height}px, calc(100vh - 100px))`, marginBottom: 12, boxShadow: "0 8px 30px rgba(0,0,0,.12)", ...panel.style }}
           headerExtra={
-            <button type="button" aria-label="Close" onClick={() => setOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 18 }}>
+            <button type="button" data-testid="chatbot-close" aria-label="Close" onClick={() => setOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 18 }}>
               ×
             </button>
           }

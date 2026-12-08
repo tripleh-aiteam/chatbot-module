@@ -1,7 +1,7 @@
 {
   "name": "triple-h-chatbot-platform",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.3.0",
   "description": "Workspace for @triple-h/chatbot (client, React UI, embed), its reference backend and the showcase app.",
   "type": "module",
   "workspaces": [
@@ -22,12 +22,20 @@
     "db:up": "docker compose up -d --wait db",
     "db:down": "docker compose down",
     "db:migrate": "npm run db:migrate -w @triple-h/chatbot-server",
-    "db:seed": "npm run db:seed -w @triple-h/chatbot-server"
+    "db:seed": "npm run db:seed -w @triple-h/chatbot-server",
+    "auth:dev-setup": "node scripts/auth-dev-setup.mjs",
+    "db:classify": "npm run db:classify -w @triple-h/chatbot-server --",
+    "test:live": "vitest run --project server packages/server/test/live-local-models.test.ts",
+    "test:examples": "vitest run --project server packages/server/test/example-fastapi.test.ts",
+    "pack:check": "node scripts/pack-check.mjs",
+    "external:check": "node scripts/external-consumers.mjs check",
+    "external:serve": "node scripts/external-consumers.mjs serve"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "@types/node": "^24.0.0",
     "typescript": "~5.9.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "jose": "^6.3.0"
   }
 }

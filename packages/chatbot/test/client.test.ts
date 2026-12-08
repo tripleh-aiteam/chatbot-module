@@ -91,3 +91,38 @@ describe("ChatClient.stream", () => {
     await expect(p).resolves.toMatchObject({ finishReason: "cancelled", text: "partial" });
   });
 });
+
+describe("ChatClient conversation lifecycle", () => {
+  function fixed(status: number, body: string, headers: Record<string, string>) {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(body, { status, headers });
+    }) as typeof fetch;
+    return { fetchImpl, calls };
+  }
+
+  it("exports with the server's filename only when it is safe", async () => {
+    const ok = fixed(200, "# t", { "content-type": "text/markdown; charset=utf-8", "content-disposition": 'attachment; filename="chatbot-conversation-2026-12-08-abcdef12.md"' });
+    const c = new ChatClient({ baseUrl: "http://x", projectId: "p", userId: "u", fetch: ok.fetchImpl });
+    const f = await c.exportConversation("abcdef12-0000-4000-8000-000000000000", "markdown");
+    expect(f).toEqual({ filename: "chatbot-conversation-2026-12-08-abcdef12.md", contentType: "text/markdown; charset=utf-8", text: "# t" });
+    expect(ok.calls[0].url).toBe("http://x/v1/projects/p/conversations/abcdef12-0000-4000-8000-000000000000/export?format=markdown");
+
+    for (const evil of ['attachment; filename="../../etc/passwd"', 'attachment; filename="a/b.json"', 'attachment; filename="a b<x>.json"']) {
+      const bad = fixed(200, "{}", { "content-type": "application/json", "content-disposition": evil });
+      const c2 = new ChatClient({ baseUrl: "http://x", projectId: "p", userId: "u", fetch: bad.fetchImpl });
+      expect((await c2.exportConversation("../weird/id", "json")).filename).toMatch(/^chatbot-conversation-[A-Za-z0-9-]+\.json$/);
+    }
+  });
+
+  it("deletes with DELETE and maps 404 to a not-found error", async () => {
+    const ok = fixed(200, JSON.stringify({ conversationId: "c1", deleted: true, alreadyDeleted: false, stoppedAnswers: 0, attachmentsDeleted: 0, attachmentsKept: 0 }), { "content-type": "application/json" });
+    const c = new ChatClient({ baseUrl: "http://x", projectId: "p", userId: "u", fetch: ok.fetchImpl });
+    expect((await c.deleteConversation("c1")).deleted).toBe(true);
+    expect(ok.calls[0].init.method).toBe("DELETE");
+    const gone = fixed(404, JSON.stringify({ error: { code: "conversation_not_found", message: "no" } }), { "content-type": "application/json" });
+    const c2 = new ChatClient({ baseUrl: "http://x", projectId: "p", userId: "u", fetch: gone.fetchImpl });
+    await expect(c2.deleteConversation("c1")).rejects.toMatchObject({ status: 404 });
+  });
+});

@@ -1,46 +1,63 @@
 /**
  * DEMO-ONLY in-process storage. Nothing survives a restart. It reports persistence { mode: "memory", durable: false },
  * which /v1/health, every project's info and the React UI show, so it is never mistaken for real persistence.
+ *
+ * Access rules are the same as PostgreSQL's (auth/permissions.ts canRead), applied before ranking limits.
  */
 import { randomUUID } from "node:crypto";
 import type { Conversation, Message } from "@triple-h/chatbot/protocol";
+import { canRead, type Reader } from "../auth/permissions.js";
 import { terms } from "../embeddings/index.js";
 import { rrf } from "../rag/index.js";
-import type { DocumentInput, KnowledgeStore, StoredChunk } from "../rag/types.js";
-import type { ConversationStore, NewMessage, Storage, StoredAttachment } from "./types.js";
+import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { MemoryLifecycleStore } from "../lifecycle/memory.js";
+import { MemoryQueueStore } from "../queue/memory.js";
+import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
+
+export type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
 export class MemoryConversationStore implements ConversationStore {
   readonly persistence = { mode: "memory", durable: false } as const;
-  private conversations = new Map<string, Conversation & { userId: string }>();
-  private messages = new Map<string, Message[]>();
+  private conversations = new Map<string, MemConversation>();
+  private messages = new Map<string, StoredMessage[]>();
   private attachments = new Map<string, StoredAttachment>();
+  private attachmentCreated = new Map<string, number>();
 
-  async createConversation(projectId: string, userId: string, title: string): Promise<Conversation> {
+  async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
+    if (clientRequestId) {
+      const existing = [...this.conversations.values()].find((c) => owns(c, owner) && c.clientRequestId === clientRequestId);
+      if (existing) return strip(existing);
+    }
     const now = new Date().toISOString();
-    const c = { id: randomUUID(), projectId, userId, title, createdAt: now, updatedAt: now };
+    const c: MemConversation = { id: randomUUID(), projectId: owner.projectId, tenantId: owner.tenantId, userId: owner.subject, title, createdAt: now, updatedAt: now, clientRequestId };
     this.conversations.set(c.id, c);
     this.messages.set(c.id, []);
     return strip(c);
   }
 
-  async getConversation(projectId: string, userId: string, id: string): Promise<Conversation | null> {
+  async getConversation(owner: Owner, id: string): Promise<Conversation | null> {
     const c = this.conversations.get(id);
-    return c && c.projectId === projectId && c.userId === userId ? strip(c) : null;
+    return c && owns(c, owner) ? strip(c) : null;
   }
 
-  async listConversations(projectId: string, userId: string, limit = 50): Promise<Conversation[]> {
+  async listConversations(owner: Owner, limit = 50): Promise<Conversation[]> {
     return [...this.conversations.values()]
-      .filter((c) => c.projectId === projectId && c.userId === userId)
+      .filter((c) => owns(c, owner))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, limit)
       .map(strip);
   }
 
   async addMessage(m: NewMessage): Promise<Message> {
+    return publicMessage(this.addMessageSync(m));
+  }
+
+  /** Synchronous variant for the memory queue store (keeps its operations atomic). */
+  addMessageSync(m: NewMessage): StoredMessage {
     const list = this.messages.get(m.conversationId);
     if (!list) throw new Error("conversation not found");
     const attachments = (m.attachmentIds ?? []).map((id) => this.attachments.get(id)).filter((a): a is StoredAttachment => !!a).map(publicAttachment);
-    const msg: Message = {
+    const msg: StoredMessage = {
       id: randomUUID(),
       conversationId: m.conversationId,
       role: m.role,
@@ -49,68 +66,168 @@ export class MemoryConversationStore implements ConversationStore {
       attachments: attachments.length ? attachments : undefined,
       status: m.status ?? "complete",
       createdAt: new Date().toISOString(),
+      provenance: "none",
+      sourceRefs: [],
     };
     list.push(msg);
     const c = this.conversations.get(m.conversationId)!;
     c.updatedAt = msg.createdAt;
-    return { ...msg };
+    return msg;
   }
 
-  async updateMessage(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status">>): Promise<void> {
+  async updateMessage(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status">> & { provenance?: Provenance; sourceRefs?: string[] }): Promise<void> {
+    this.updateMessageSync(id, patch);
+  }
+
+  updateMessageSync(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status" | "actions">> & { provenance?: Provenance; sourceRefs?: string[] }): void {
     for (const list of this.messages.values()) {
       const msg = list.find((m) => m.id === id);
       if (msg) {
-        Object.assign(msg, patch);
+        for (const [k, v] of Object.entries(patch)) if (v !== undefined) (msg as unknown as Record<string, unknown>)[k] = v;
         return;
       }
     }
   }
 
-  async listMessages(conversationId: string, limit?: number): Promise<Message[]> {
+  async listMessages(conversationId: string, limit?: number): Promise<StoredMessage[]> {
     const list = this.messages.get(conversationId) ?? [];
-    return (limit ? list.slice(-limit) : list).map((m) => ({ ...m }));
+    return (limit ? list.slice(-limit) : list).map((m) => ({ ...m, sourceRefs: [...m.sourceRefs] }));
   }
 
   async saveAttachment(a: StoredAttachment): Promise<void> {
     this.attachments.set(a.id, a);
+    this.attachmentCreated.set(a.id, Date.now());
   }
 
-  async getAttachments(projectId: string, userId: string, ids: string[]): Promise<StoredAttachment[]> {
-    return ids.map((id) => this.attachments.get(id)).filter((a): a is StoredAttachment => !!a && a.projectId === projectId && a.userId === userId);
+  async getAttachments(owner: Owner, ids: string[]): Promise<StoredAttachment[]> {
+    return ids
+      .map((id) => this.attachments.get(id))
+      .filter((a): a is StoredAttachment => !!a && a.tenantId === owner.tenantId && a.projectId === owner.projectId && a.userId === owner.subject);
   }
 
   async close(): Promise<void> {}
+
+  // --- synchronous helpers for the memory queue and lifecycle stores (keep their operations atomic) ----------------
+  conversationSync(id: string): MemConversation | undefined {
+    return this.conversations.get(id);
+  }
+
+  conversationsSync(): MemConversation[] {
+    return [...this.conversations.values()];
+  }
+
+  messagesSync(conversationId: string): StoredMessage[] {
+    return this.messages.get(conversationId) ?? [];
+  }
+
+  /** Meaningful activity: the retention clock restarts. */
+  touchSync(conversationId: string, at = new Date().toISOString()): void {
+    const c = this.conversations.get(conversationId);
+    if (c) c.updatedAt = at;
+  }
+
+  purgeSync(conversationId: string): void {
+    this.conversations.delete(conversationId);
+    this.messages.delete(conversationId);
+  }
+
+  attachmentsSync(): (StoredAttachment & { createdAtMs: number })[] {
+    return [...this.attachments.values()].map((a) => ({ ...a, createdAtMs: this.attachmentCreated.get(a.id) ?? 0 }));
+  }
+
+  attachmentSync(id: string): StoredAttachment | undefined {
+    return this.attachments.get(id);
+  }
+
+  deleteAttachmentSync(id: string): void {
+    this.attachments.delete(id);
+    this.attachmentCreated.delete(id);
+  }
+
+  /** Development/test helper: pretend an upload is older. */
+  setAttachmentCreatedSync(id: string, at: number): void {
+    if (this.attachments.has(id)) this.attachmentCreated.set(id, at);
+  }
+
+  hasAttachmentsSync(owner: Owner, ids: string[]): boolean {
+    return ids.every((id) => {
+      const a = this.attachments.get(id);
+      return !!a && a.tenantId === owner.tenantId && a.projectId === owner.projectId && a.userId === owner.subject;
+    });
+  }
 }
 
 interface MemChunk {
-  projectId: string;
   documentId: string;
-  sourceId: string;
-  title: string;
-  url?: string;
   content: string;
   vector: number[];
   model: string;
   terms: Set<string>;
 }
 
+interface MemDocument extends StoredDocument {
+  text: string;
+}
+
 export class MemoryKnowledgeStore implements KnowledgeStore {
   private chunks: MemChunk[] = [];
-  private docs = new Map<string, string>(); // projectId|sourceId -> documentId
+  private docs = new Map<string, MemDocument>();
 
-  async upsertDocument(projectId: string, doc: DocumentInput, pieces: string[], vectors: number[][], model: string) {
-    const key = `${projectId}|${doc.sourceId}`;
-    const documentId = this.docs.get(key) ?? randomUUID();
-    this.docs.set(key, documentId);
-    this.chunks = this.chunks.filter((c) => c.documentId !== documentId);
-    pieces.forEach((content, i) =>
-      this.chunks.push({ projectId, documentId, sourceId: doc.sourceId, title: doc.title, url: doc.url, content, vector: vectors[i], model, terms: new Set(terms(content)) }),
-    );
-    return { documentId, chunks: pieces.length };
+  private key(t: WriteTarget, sourceId: string) {
+    return `${t.tenantId}|${t.projectId}|${t.namespace}|${sourceId}`;
   }
 
-  async search(projectId: string, query: string, vector: number[], model: string, topK: number): Promise<StoredChunk[]> {
-    const pool = this.chunks.filter((c) => c.projectId === projectId && c.model === model);
+  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: string[], vectors: number[][], model: string) {
+    const existing = [...this.docs.values()].find((d) => this.key(d, d.sourceId) === this.key(target, doc.sourceId));
+    const acl = access ?? (existing ? { visibility: existing.visibility, grantUsers: existing.grantUsers, grantGroups: existing.grantGroups } : { visibility: "private" as const, grantUsers: [], grantGroups: [] });
+    const id = existing?.id ?? randomUUID();
+    this.docs.set(id, {
+      id,
+      tenantId: target.tenantId,
+      projectId: target.projectId,
+      namespace: target.namespace,
+      ownerSubject: existing ? existing.ownerSubject : target.ownerSubject,
+      sourceId: doc.sourceId,
+      title: doc.title,
+      url: doc.url,
+      ...acl,
+      chunks: pieces.length,
+      updatedAt: new Date().toISOString(),
+      text: pieces.join("\n\n"),
+    });
+    this.chunks = this.chunks.filter((c) => c.documentId !== id);
+    pieces.forEach((content, i) => this.chunks.push({ documentId: id, content, vector: vectors[i], model, terms: new Set(terms(content)) }));
+    return { documentId: id, chunks: pieces.length, created: !existing };
+  }
+
+  async findBySource(target: WriteTarget, sourceId: string): Promise<StoredDocument | null> {
+    const d = [...this.docs.values()].find((x) => this.key(x, x.sourceId) === this.key(target, sourceId));
+    return d ? meta(d) : null;
+  }
+
+  async getDocument(tenantId: string, projectId: string, id: string): Promise<StoredDocument | null> {
+    const d = this.docs.get(id);
+    return d && d.tenantId === tenantId && d.projectId === projectId ? meta(d) : null;
+  }
+
+  async readText(id: string, maxChars: number): Promise<string> {
+    return (this.docs.get(id)?.text ?? "").slice(0, maxChars);
+  }
+
+  async listReadable(reader: Reader, limit: number): Promise<StoredDocument[]> {
+    return [...this.docs.values()]
+      .filter((d) => canRead(d, reader))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, limit)
+      .map(meta);
+  }
+
+  async search(reader: Reader, query: string, vector: number[], model: string, topK: number): Promise<StoredChunk[]> {
+    // permission filter first: unauthorised chunks never become candidates
+    const pool = this.chunks.filter((c) => {
+      const d = this.docs.get(c.documentId);
+      return !!d && c.model === model && canRead(d, reader);
+    });
     const q = terms(query);
     const byVector = pool
       .map((c) => ({ c, s: dot(c.vector, vector) }))
@@ -124,25 +241,54 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       .slice(0, 20);
     return rrf([byVector, byWords], (x) => `${x.c.documentId}:${x.c.content.slice(0, 40)}`)
       .slice(0, topK)
-      .map(({ item, score }) => ({ documentId: item.c.documentId, sourceId: item.c.sourceId, title: item.c.title, url: item.c.url, content: item.c.content, score }));
+      .map(({ item, score }) => {
+        const d = this.docs.get(item.c.documentId)!;
+        return { documentId: d.id, sourceId: d.sourceId, title: d.title, url: d.url, content: item.c.content, score };
+      });
   }
 
-  async deleteDocument(projectId: string, sourceId: string): Promise<boolean> {
-    const key = `${projectId}|${sourceId}`;
-    const id = this.docs.get(key);
-    if (!id) return false;
-    this.docs.delete(key);
+  async readableDocumentIds(reader: Reader, ids: string[]): Promise<Set<string>> {
+    return new Set(ids.filter((id) => {
+      const d = this.docs.get(id);
+      return !!d && canRead(d, reader);
+    }));
+  }
+
+  async setAccess(tenantId: string, projectId: string, id: string, access: AccessUpdate): Promise<void> {
+    const d = this.docs.get(id);
+    if (d && d.tenantId === tenantId && d.projectId === projectId) Object.assign(d, access, { updatedAt: new Date().toISOString() });
+  }
+
+  async deleteDocument(tenantId: string, projectId: string, id: string): Promise<boolean> {
+    const d = this.docs.get(id);
+    if (!d || d.tenantId !== tenantId || d.projectId !== projectId) return false;
+    this.docs.delete(id);
     this.chunks = this.chunks.filter((c) => c.documentId !== id);
     return true;
   }
 }
 
 export function createMemoryStorage(): Storage {
-  return { conversations: new MemoryConversationStore(), knowledge: new MemoryKnowledgeStore() };
+  const conversations = new MemoryConversationStore();
+  const queue = new MemoryQueueStore(conversations);
+  return { conversations, knowledge: new MemoryKnowledgeStore(), queue, lifecycle: new MemoryLifecycleStore(conversations, queue) };
 }
 
-function strip(c: Conversation & { userId: string }): Conversation {
-  const { userId: _u, ...rest } = c;
+function owns(c: MemConversation, o: Owner): boolean {
+  return c.tenantId === o.tenantId && c.projectId === o.projectId && c.userId === o.subject;
+}
+
+function strip(c: MemConversation): Conversation {
+  return { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
+}
+
+function meta(d: MemDocument): StoredDocument {
+  const { text: _t, ...rest } = d;
+  return { ...rest, grantUsers: [...d.grantUsers], grantGroups: [...d.grantGroups] };
+}
+
+export function publicMessage(m: StoredMessage): Message {
+  const { provenance: _p, sourceRefs: _s, ...rest } = m;
   return { ...rest };
 }
 

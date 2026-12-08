@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { BuiltinRetriever } from "../src/rag/index.js";
 import { ProviderError } from "../src/providers/index.js";
-import { ORIGIN, project, recordingProvider, streamChat, testApp } from "./helpers.js";
+import { ORIGIN, project, recordingProvider, seedShared, streamChat, testApp } from "./helpers.js";
 
 describe("health and project info", () => {
   it("reports memory mode honestly as not durable", async () => {
     const { app } = await testApp();
     const health = (await app.inject("/v1/health")).json();
-    expect(health).toMatchObject({ status: "ok", protocol: "2", persistence: { mode: "memory", durable: false }, projects: ["demo"] });
+    expect(health).toMatchObject({ status: "ok", protocol: "2", persistence: { mode: "memory", durable: false }, projects: ["demo"], auth: { environment: "development", demoProjects: ["demo"] } });
     const info = (await app.inject("/v1/projects/demo")).json();
     expect(info.features).toMatchObject({ streaming: true, rag: true, attachments: true, persistence: { durable: false } });
+    expect(info.auth).toEqual({ mode: "demo", methods: [] });
     expect((await app.inject("/v1/projects/nope")).statusCode).toBe(404);
   });
 });
@@ -17,20 +17,22 @@ describe("health and project info", () => {
 describe("streamed chat", () => {
   it("emits start, citations, tokens, done in order and persists both messages", async () => {
     const { app, storage } = await testApp();
-    await new BuiltinRetriever(storage.knowledge).ingest(project(), { sourceId: "d1", title: "Launch plan", text: "The beta launch is on 15 March." });
+    await seedShared(storage, project(), { sourceId: "d1", title: "Launch plan", text: "The beta launch is on 15 March." });
 
     const { res, events, text } = await streamChat(app, "demo", { message: "When is the beta launch?" }, { "x-chatbot-user": "alice" });
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toMatch(/text\/event-stream/);
     const names = events.map((e) => e.event);
-    expect(names[0]).toBe("start");
-    expect(names[1]).toBe("citations");
+    // 2.2: the turn goes through the server's queue, so "queued" comes first
+    expect(names[0]).toBe("queued");
+    expect(names[1]).toBe("start");
+    expect(names[2]).toBe("citations");
     expect(names.at(-1)).toBe("done");
     expect(names.filter((n) => n === "token").length).toBeGreaterThan(3);
     expect(text).toContain("Launch plan");
     expect(text).toContain("[1]");
 
-    const start = events[0].data as { conversationId: string; messageId: string };
+    const start = events[1].data as { conversationId: string; messageId: string };
     const messages = (await app.inject({ url: `/v1/projects/demo/conversations/${start.conversationId}/messages`, headers: { "x-chatbot-user": "alice" } })).json().messages;
     expect(messages.map((m: { role: string; status: string }) => [m.role, m.status])).toEqual([
       ["user", "complete"],
@@ -116,24 +118,24 @@ describe("origins, auth and limits", () => {
     expect(bad.json().error.code).toBe("origin_not_allowed");
   });
 
-  it("requires a bearer token when the project says so", async () => {
-    process.env.TEST_DEMO_TOKENS = "t1,t2";
-    const { app } = await testApp({ projects: [project({ auth: { kind: "bearer", tokens: "env:TEST_DEMO_TOKENS" } })] });
-    expect((await app.inject("/v1/projects/demo")).statusCode).toBe(401);
-    expect((await app.inject({ url: "/v1/projects/demo", headers: { authorization: "Bearer wrong" } })).statusCode).toBe(401);
-    expect((await app.inject({ url: "/v1/projects/demo", headers: { authorization: "Bearer t2" } })).statusCode).toBe(200);
+  it("refuses the removed 2.0 auth kinds (none, bearer) at start", async () => {
+    await expect(testApp({ projects: [project({ auth: { kind: "bearer", tokens: "env:X" } as never })] })).rejects.toThrow(/removed in 2.1/);
+    await expect(testApp({ projects: [project({ auth: { kind: "none" } as never })] })).rejects.toThrow(/removed in 2.1/);
+    await expect(testApp({ projects: [project({ auth: undefined as never })] })).rejects.toThrow(/"auth" is required/);
   });
 
   it("rate-limits per client and project", async () => {
     const { app } = await testApp({ projects: [project({ rateLimitPerMinute: 2 })] });
     const codes = [];
-    for (let i = 0; i < 3; i++) codes.push((await app.inject("/v1/projects/demo")).statusCode);
+    for (let i = 0; i < 3; i++) codes.push((await app.inject("/v1/projects/demo/conversations")).statusCode);
     expect(codes).toEqual([200, 200, 429]);
   });
 
-  it("rejects invalid user ids", async () => {
+  it("rejects invalid demo user ids", async () => {
     const { app } = await testApp();
-    expect((await app.inject({ url: "/v1/projects/demo", headers: { "x-chatbot-user": "a b/../c" } })).statusCode).toBe(400);
+    const res = await app.inject({ url: "/v1/projects/demo/conversations", headers: { "x-chatbot-user": "a b/../c" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBe("invalid_user");
   });
 });
 
@@ -199,5 +201,29 @@ describe("legacy 1.x compatibility routes", () => {
       .map((o) => o.choices?.[0]?.delta?.content ?? "")
       .join("");
     expect(text).toContain("Mock reply from the Demo assistant");
+  });
+});
+
+describe("actions in history (2.2)", () => {
+  it("a completed answer keeps its sanitized actions, so a reload or another tab shows the same buttons", async () => {
+    const { provider } = recordingProvider([
+      { type: "text", delta: "Here." },
+      { type: "action", action: { type: "navigate", to: "/reports", label: "Open reports" } },
+      { type: "action", action: { type: "script", code: "alert(1)" } }, // dropped by sanitizeAction
+    ]);
+    const { app, storage } = await testApp({ providerFor: () => provider });
+    const r = await streamChat(app, "demo", { message: "reports?" }, { "x-chatbot-user": "u1" });
+    const cid = (r.events.find((e) => e.event === "start")!.data as { conversationId: string }).conversationId;
+    const read = async () =>
+      (await app.inject({ url: `/v1/projects/demo/conversations/${cid}/messages`, headers: { "x-chatbot-user": "u1" } })).json().messages as { role: string; actions?: unknown[] }[];
+    expect((await read()).find((m) => m.role === "assistant")!.actions).toEqual([{ type: "navigate", to: "/reports", label: "Open reports" }]);
+
+    // defence in depth: an unsafe action that somehow reached storage is not served
+    const answer = (await storage.conversations.listMessages(cid)).find((m) => m.role === "assistant")!;
+    await (storage.conversations as unknown as { updateMessageSync: (id: string, p: object) => void }).updateMessageSync(answer.id, {
+      actions: [{ type: "navigate", to: "javascript:alert(1)" }, { type: "ui_command", command: "open_settings" }],
+    });
+    expect((await read()).find((m) => m.role === "assistant")!.actions).toEqual([{ type: "ui_command", command: "open_settings" }]);
+    await app.close();
   });
 });
