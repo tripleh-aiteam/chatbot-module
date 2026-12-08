@@ -6,7 +6,6 @@ import {
   PROTOCOL_VERSION,
   USER_HEADER,
   formatSSE,
-  sanitizeAction,
   type ChatRequest,
   type ChatAction,
   type ChatResponse,
@@ -14,13 +13,11 @@ import {
   type Citation,
   type QueueItem,
   type HealthResponse,
-  type Message,
   type StreamEvent,
 } from "@triple-h/chatbot/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { DEFAULT_ALLOWED_TYPES, extractText, safeDisplayName, type AttachmentStorage } from "./attachments/index.js";
 import { assertAuthPolicy, AuthError, Authenticator, type AuthPolicy } from "./auth/index.js";
-import { readerOf } from "./auth/permissions.js";
 import { toIdentity, type Principal } from "./auth/types.js";
 import { ChatError, ChatService, ownerOf, titleFrom, validateMessage } from "./chat-service.js";
 import { SERVER_VERSION, type ServerConfig } from "./config.js";
@@ -28,8 +25,13 @@ import { publicProjectInfo, type ProjectConfig, type ProjectRegistry } from "./p
 import type { ChatProvider, PromptMessage } from "./providers/index.js";
 import { BuiltinRetriever, EmbedderRegistry, HttpRetriever } from "./rag/index.js";
 import { KnowledgeError, KnowledgeService } from "./rag/knowledge.js";
-import { publicAttachment, publicMessage } from "./storage/memory.js";
-import type { Storage, StoredMessage } from "./storage/types.js";
+import { publicAttachment } from "./storage/memory.js";
+import type { Storage } from "./storage/types.js";
+import { visibleMessages } from "./lifecycle/export.js";
+import { registerLifecycleRoutes } from "./lifecycle/routes.js";
+import { CleanupWorker, LifecycleService, RetentionScheduler, RetentionService, resolveLifecycleOptions, type LifecycleOptions } from "./lifecycle/service.js";
+import { FaultInjectingAttachmentStorage } from "./lifecycle/faults.js";
+import { LifecycleError } from "./lifecycle/types.js";
 import { QueueEvents } from "./queue/events.js";
 import { registerQueueRoutes } from "./queue/routes.js";
 import { QueueService, type QueueServiceOptions } from "./queue/service.js";
@@ -46,6 +48,8 @@ export interface AppDeps {
   logger?: boolean;
   /** Queue worker and authorization-window settings (tests shorten leases; see queue/worker.ts). */
   queue?: WorkerOptions & QueueServiceOptions & { autoStart?: boolean };
+  /** Export limits, clean-up worker and retention schedule (tests shorten them; see lifecycle/service.ts). */
+  lifecycle?: LifecycleOptions;
 }
 
 const PROJECT_PATH = /^\/v1\/projects\/([^/?#]+)/;
@@ -58,6 +62,8 @@ declare module "fastify" {
   interface FastifyInstance {
     /** The message queue (tests drive its worker directly). */
     queue: QueueService;
+    /** Data lifecycle services (tests drive the clean-up worker and retention directly). */
+    lifecycle: { service: LifecycleService; cleanup: CleanupWorker; retention: RetentionService; scheduler: RetentionScheduler; faults?: FaultInjectingAttachmentStorage };
   }
 }
 
@@ -92,6 +98,37 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   if (deps.queue?.autoStart !== false) app.addHook("onReady", () => worker.start());
   // graceful shutdown: running answers are cut, kept, and marked "interrupted" (the owner decides to retry or skip)
   app.addHook("onClose", () => worker.shutdown());
+
+  // --- data lifecycle: export, deletion, file clean-up, retention --------------------------------------------------------
+  const lifecycleOpts = resolveLifecycleOptions(deps.lifecycle);
+  // development-only simulated clean-up failures (the review page); never wraps storage in production
+  const devControls = policy.environment === "development" && deps.projects.all().some((p) => p.devLifecycleControls);
+  const faults = devControls ? new FaultInjectingAttachmentStorage(deps.attachments) : undefined;
+  const files = faults ?? deps.attachments;
+  const cleanup = new CleanupWorker(deps.storage.lifecycle, files, () => deps.projects.ids(), app.log, lifecycleOpts);
+  const lifecycle = new LifecycleService({
+    store: deps.storage.lifecycle,
+    conversations: deps.storage.conversations,
+    knowledge: deps.storage.knowledge,
+    worker,
+    events: queueEvents,
+    cleanup,
+    log: app.log,
+    opts: lifecycleOpts,
+  });
+  const retention = new RetentionService(deps.storage.lifecycle, lifecycleOpts, app.log, (cid) => lifecycle.afterDelete(cid));
+  const scheduler = new RetentionScheduler(retention, deps.projects, app.log, lifecycleOpts.retentionIntervalMs, () => cleanup.kick());
+  app.decorate("lifecycle", { service: lifecycle, cleanup, retention, scheduler, faults });
+  if (lifecycleOpts.autoStart) {
+    app.addHook("onReady", async () => {
+      cleanup.start();
+      scheduler.start();
+    });
+  }
+  app.addHook("onClose", async () => {
+    scheduler.stop();
+    await cleanup.stop();
+  });
   const limiter = new RateLimiter();
   const demoProjects = deps.projects.all().filter((p) => p.auth.kind === "demo").map((p) => p.id);
 
@@ -110,7 +147,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         // delegation headers are deliberately absent: browsers cannot send them cross-origin
         allowedHeaders: ["content-type", "authorization", USER_HEADER, "accept"],
-        exposedHeaders: ["www-authenticate"],
+        exposedHeaders: ["www-authenticate", "content-disposition"],
         maxAge: 600,
       });
     },
@@ -169,6 +206,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(err.status).type("application/json").send({ error: { code: err.code, message: err.message, retryable: false, item: err.item } });
     }
     if (err instanceof KnowledgeError) return sendError(reply, err.status, err.code, err.message);
+    if (err instanceof LifecycleError) return sendError(reply, err.status, err.code, err.message);
     const e = err as { statusCode?: number; code?: string; message?: string };
     const status = e.statusCode ?? 500;
     if (status < 500) return sendError(reply, status, e.code?.toLowerCase() ?? "bad_request", e.message ?? "Bad request.");
@@ -204,6 +242,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   registerQueueRoutes(app, withPrincipal, queue);
+  registerLifecycleRoutes(app, withPrincipal, { service: lifecycle, retention, cleanup, store: deps.storage.lifecycle, faults, devControls });
 
   app.get<{ Params: { projectId: string; conversationId: string } }>(
     "/v1/projects/:projectId/conversations/:conversationId/messages",
@@ -212,30 +251,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const principal = req.principal!;
       const c = await deps.storage.conversations.getConversation(ownerOf(principal), req.params.conversationId);
       if (!c) return sendError(reply, 404, "conversation_not_found", "This conversation does not exist for this user.");
-      return { messages: await visibleMessages(principal, await deps.storage.conversations.listMessages(c.id)) };
+      // stored text as stored; snippets of sources the user can no longer open are removed (lifecycle/export.ts)
+      return { messages: await visibleMessages(deps.storage.knowledge, principal, await deps.storage.conversations.listMessages(c.id)) };
     },
   );
-
-  /**
-   * Stored conversations are shown as stored (they are not erased), but citation snippets from built-in documents the
-   * user can no longer read are removed and marked unavailable; opening such a source is refused by GET /documents/:id.
-   */
-  async function visibleMessages(principal: Principal, messages: StoredMessage[]): Promise<Message[]> {
-    const ids = messages.flatMap((m) => m.citations ?? []).map((c) => c.documentId).filter((x): x is string => !!x);
-    const readable = ids.length ? await deps.storage.knowledge.readableDocumentIds(readerOf(principal), ids) : new Set<string>();
-    return messages.map((m) => {
-      const msg = publicMessage(m);
-      if (msg.actions) {
-        // stored actions passed sanitizeAction when generated; check again on the way out (defence in depth)
-        const safe = msg.actions.map(sanitizeAction).filter((x): x is ChatAction => !!x);
-        msg.actions = safe.length ? safe : undefined;
-      }
-      if (msg.citations) {
-        msg.citations = msg.citations.map((c: Citation) => (c.documentId && !readable.has(c.documentId) ? { ...c, snippet: "", available: false } : c));
-      }
-      return msg;
-    });
-  }
 
   /**
    * One turn through the queue, for the single-request routes (/chat and /chat/stream): submit, then follow THIS item
@@ -295,7 +314,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     };
     const pendingEvents: ConversationEvent[] = [];
     const unsubscribe = queueEvents.subscribe(cid, (m) => {
-      if (m.type === "changed") void check();
+      if (m.type === "deleted") resolveDone();
+      else if (m.type === "changed") void check();
       else if (!item) pendingEvents.push(m.event);
       else onEvent(m.event);
     });
@@ -306,7 +326,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       for (const e of pendingEvents.splice(0)) onEvent(e);
       await check();
       await done;
-      const final = (await queue.getItem(principal, cid, item.id))!;
+      const final = await queue.getItem(principal, cid, item.id);
+      if (!final) throw new ChatError(404, "conversation_deleted", "This conversation was deleted while it was being answered.");
       // reconcile with what was saved (a run in another process, or a repeated submission of a finished item)
       const stored = final.answerMessageId ? (await deps.storage.conversations.listMessages(cid)).find((m) => m.id === final.answerMessageId) : undefined;
       if (stored && !runId) {

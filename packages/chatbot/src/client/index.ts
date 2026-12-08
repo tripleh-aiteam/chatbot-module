@@ -15,7 +15,10 @@ import {
   type ChatResponse,
   type Citation,
   type Conversation,
+  type ConversationDeleteResponse,
   type ConversationEvent,
+  type ConversationExport,
+  type ExportFormat,
   type DocumentInfo,
   type DocumentVisibility,
   type ErrorBody,
@@ -171,6 +174,52 @@ export class ChatClient {
     return this.json(this.projectPath("/conversations"), { method: "POST", body: JSON.stringify({ title, clientRequestId }) });
   }
 
+  // --- conversation data lifecycle (2.3; see docs/DATA_LIFECYCLE.md) -----------------------------------------------
+
+  /**
+   * Download an export of one of your conversations: "json" (complete, ConversationExport) or "markdown" (a readable
+   * transcript). Attachment files are NOT included (names, types and sizes only); recorded actions are inert history.
+   * Returns the text and the server's safe file name (for a download link).
+   */
+  async exportConversation(conversationId: string, format: ExportFormat = "json"): Promise<{ filename: string; contentType: string; text: string }> {
+    const url = this.projectPath(`/conversations/${encodeURIComponent(conversationId)}/export?format=${format}`);
+    const send = async (refresh: boolean) => {
+      try {
+        return await this.fetchImpl(url, { headers: await this.headers(undefined, refresh) });
+      } catch (e) {
+        throw new ChatbotError(`Could not reach the chatbot backend: ${(e as Error).message}`, "network", undefined, true);
+      }
+    };
+    let res = await send(false);
+    if (res.status === 401 && this.options.getToken) {
+      await res.body?.cancel().catch(() => undefined);
+      res = await send(true);
+    }
+    if (!res.ok) throw await toError(res);
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const name = /filename="([A-Za-z0-9._-]{1,120})"/.exec(disposition)?.[1];
+    return {
+      filename: name ?? `chatbot-conversation-${conversationId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 8) || "export"}.${format === "json" ? "json" : "md"}`,
+      contentType: res.headers.get("content-type") ?? (format === "json" ? "application/json" : "text/markdown"),
+      text: await res.text(),
+    };
+  }
+
+  /** The JSON export, parsed. */
+  async exportConversationJson(conversationId: string): Promise<ConversationExport> {
+    return JSON.parse((await this.exportConversation(conversationId, "json")).text) as ConversationExport;
+  }
+
+  /**
+   * Delete one of your conversations for good: its messages, waiting messages and the attachments only it uses. A
+   * running answer is stopped (text already sent to a model provider cannot be recalled). Other tabs watching it get a
+   * `conversation.deleted` event. Repeating the call is safe (alreadyDeleted: true). 404 means it does not exist for
+   * you: never existed, belongs to someone else, or was already removed (for example by retention).
+   */
+  deleteConversation(conversationId: string): Promise<ConversationDeleteResponse> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}`), { method: "DELETE" });
+  }
+
   // --- message queue (server-authoritative; see docs/PROTOCOL.md "Message queue") ---------------------------------
 
   private queuePath(conversationId: string, rest = ""): string {
@@ -243,8 +292,8 @@ export class ChatClient {
   /**
    * Follow a conversation live: a snapshot first, then run.* events and a new snapshot after every change, across
    * reconnects (with backoff). A dropped connection is NOT a Stop: the server keeps answering, and the next snapshot
-   * catches up. Token events carry offsets: `applyToken` drops text you already have. Stops on 401 (onAuthRequired)
-   * or close().
+   * catches up. Token events carry offsets: `applyToken` drops text you already have. Stops on 401 (onAuthRequired),
+   * on 404 (onError), when the conversation is deleted (a `conversation.deleted` event, then status "closed"), or close().
    */
   watch(conversationId: string, handlers: WatchHandlers): { close: () => void } {
     let closed = false;
@@ -255,10 +304,15 @@ export class ChatClient {
         controller = new AbortController();
         try {
           handlers.onStatus?.("connecting");
-          await this.watchOnce(conversationId, handlers, controller.signal, () => {
+          const ended = await this.watchOnce(conversationId, handlers, controller.signal, () => {
             delay = 500;
             handlers.onStatus?.("live");
           });
+          if (ended === "deleted") {
+            // never reconnect to a deleted conversation
+            handlers.onStatus?.("closed");
+            return;
+          }
         } catch (e) {
           if (closed) return;
           if (e instanceof ChatbotError && e.authRequired) {
@@ -287,7 +341,7 @@ export class ChatClient {
     };
   }
 
-  private async watchOnce(conversationId: string, handlers: WatchHandlers, signal: AbortSignal, onOpen: () => void): Promise<void> {
+  private async watchOnce(conversationId: string, handlers: WatchHandlers, signal: AbortSignal, onOpen: () => void): Promise<"deleted" | void> {
     const url = this.projectPath(`/conversations/${encodeURIComponent(conversationId)}/events`);
     let res: Response;
     try {
@@ -304,6 +358,7 @@ export class ChatClient {
     if (!res.body) return;
     onOpen();
     let expired = false;
+    let deleted = false;
     const parser = new SSEParser((name, raw) => {
       let data: any;
       try {
@@ -312,7 +367,10 @@ export class ChatClient {
         return;
       }
       if (name === "auth_expired") expired = true;
-      else handlers.onEvent({ event: name, data } as ConversationEvent);
+      else {
+        if (name === "conversation.deleted") deleted = true;
+        handlers.onEvent({ event: name, data } as ConversationEvent);
+      }
     });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -328,6 +386,7 @@ export class ChatClient {
     }
     // the stream's token expired: the next loop iteration reconnects with a fresh token from getToken
     void expired;
+    if (deleted) return "deleted";
   }
 
   messages(conversationId: string): Promise<Message[]> {
@@ -497,7 +556,7 @@ export function applyToken(current: string, offset: number, delta: string): stri
 
 /** A random id for idempotency keys (crypto.randomUUID where available). */
 export function newId(): string {
-  const c = globalThis.crypto as Crypto | undefined;
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
   if (c?.randomUUID) return c.randomUUID();
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }

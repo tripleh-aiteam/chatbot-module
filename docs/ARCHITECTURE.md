@@ -19,6 +19,7 @@ packages/server   (@triple-h/chatbot-server — Node only)
   rag/              chunking, RRF, BuiltinRetriever, HttpRetriever, KnowledgeStore interface
   storage/          ConversationStore interface; postgres.ts (durable); memory.ts (demo only)
   attachments/      AttachmentStorage interface; LocalDiskAttachmentStorage; text extraction
+  lifecycle/        export, deletion, file clean-up outbox, retention, deletion ledger, operator CLI (2.3)
   db/               migrator, migrations/*.sql, migrate + seed commands
   fixtures/         fictional demo documents
 
@@ -97,6 +98,25 @@ How it stays correct:
 What lives only in the client: drafts in the input box, the "sending" state of a request in flight, and the
 dismissed notices. Everything else (order, pending list, Stop, pause, failures, recovery) comes from the server.
 
+## Data lifecycle (2.3)
+
+```
+DELETE …/conversations/:cid ─► LifecycleService ─► LifecycleStore.deleteConversation   (one transaction)
+                                 │                   locks: queue row → conversation → runs → attachments
+                                 │                   deletes runs/items/messages/queue/conversation + unshared attachments
+                                 │                   inserts conversation_deletions (ledger) + cleanup_jobs (outbox)
+                                 │                   pg_notify('chatbot_queue', 'deleted:<cid>')
+                                 ├─► QueueWorker.abortConversation (this process; others via LISTEN)
+                                 ├─► QueueEvents.deleted ─► SSE `conversation.deleted`, stream ends
+                                 └─► CleanupWorker.kick ─► AttachmentStorage.delete (retries with backoff)
+RetentionScheduler ─► RetentionService.sweep (advisory lock, bounded batches) ─► same deleteById path
+```
+
+`Storage` has a `lifecycle: LifecycleStore` member next to `conversations`, `knowledge` and `queue`. Both
+`createPostgresStorage` and `createMemoryStorage` provide it. The tables are in migration `005_data_lifecycle.sql`.
+`conversations.updated_at` is the activity clock used by retention: the queue stores move it on submit, edit,
+answer start and answer finish, never on reads. Details: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md).
+
 ## Persistence
 
 | Mode | Set by | Durable | Shown as |
@@ -120,6 +140,8 @@ lock.
   Commands (submit, Stop, Resume…) are plain HTTP requests, so each is authorized and idempotent on its own.
 - **PostgreSQL as the queue (no Redis, no separate service):** the queue must commit atomically with the
   conversation's messages; row locks, a partial unique index and LISTEN/NOTIFY are enough at this scale.
+- **Outbox for file deletion:** the database and the file storage cannot commit together, so the deletion
+  transaction records the intent (`cleanup_jobs`), and a leased, idempotent worker carries it out.
 - **One project registry file:** projects are configuration, not code. Adding an application needs no code change.
 - **2.0.0 is a major version:** removing generated-code execution breaks the 1.x action contract (see MIGRATION.md).
 - **Built-in RAG is a baseline:** applications with their own mature search keep it and connect through the `http`

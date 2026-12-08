@@ -153,6 +153,67 @@
         }
       },
       "rateLimitPerMinute": 1000
+    },
+    {
+      "id": "review-lifecycle",
+      "name": "Review: conversation export, deletion and retention",
+      "description": "Fictional users and data only. Development-only lifecycle controls: simulated file clean-up failures, back-dating a conversation, and retention dry run / activate / run.",
+      "greeting": {
+        "en": "Lifecycle review. Chat, then use the Conversation menu to export or delete. Add [slow] or [hold] to keep an answer running."
+      },
+      "suggestions": [
+        "[slow] Tell me about the handbook",
+        "What are the office hours?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": true
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      },
+      "retention": {
+        "conversations": {
+          "enabled": true,
+          "maxAgeDays": 30
+        },
+        "unattachedUploads": {
+          "enabled": true,
+          "maxAgeHours": 24
+        }
+      },
+      "devLifecycleControls": true
     }
   ]
 }

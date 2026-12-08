@@ -39,6 +39,10 @@ export interface EmbedOptions {
   /** Called on action button clicks; return true when handled (otherwise the safe default runs). */
   onAction?: (action: ChatAction) => boolean | void;
   commands?: Record<string, (params?: Record<string, unknown>) => void>;
+  /** Show the Conversation menu (export JSON / Markdown, delete). Default true. 2.3+. */
+  conversationControls?: boolean;
+  /** Receives an export before the browser downloads it; return true to handle it yourself. 2.3+. */
+  onExport?: (file: { filename: string; contentType: string; text: string }) => boolean | void;
 }
 
 export interface EmbedHandle {
@@ -82,6 +86,8 @@ export function mount(options: EmbedOptions): EmbedHandle {
     theme: options.primaryColor ? { primaryColor: options.primaryColor } : undefined,
     onAction: options.onAction,
     commands: options.commands,
+    conversationControls: options.conversationControls,
+    onExport: options.onExport,
   };
   root.render(mode === "panel" ? <ChatPanel {...common} style={{ height: "100%" }} /> : <ChatWidget {...common} />);
   return {
@@ -100,7 +106,7 @@ declare global {
 }
 
 if (typeof window !== "undefined") {
-  window.TripleHChatbot = { mount, version: "2.2.0" };
+  window.TripleHChatbot = { mount, version: "2.3.0" };
   const script = document.currentScript as HTMLScriptElement | null;
   const baseUrl = script?.dataset.baseUrl;
   const projectId = script?.dataset.projectId;

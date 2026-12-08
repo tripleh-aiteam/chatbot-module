@@ -19,7 +19,7 @@ npm ci
 npm run pack:check            # clean build + npm pack + content checks -> .data/pack/*.tgz
 ```
 
-You get `triple-h-chatbot-2.2.0.tgz` (browser / React / headless) and `triple-h-chatbot-server-2.2.0.tgz`
+You get `triple-h-chatbot-2.3.0.tgz` (browser / React / headless) and `triple-h-chatbot-server-2.3.0.tgz`
 (reference backend). Copy them to wherever your application can reach them.
 
 Supported: Node ≥ 20.11 (tested on 24.13), React 18 or 19 (tested on 19), PostgreSQL 16 with pgvector (tested),
@@ -31,7 +31,7 @@ current Chrome (tested); other evergreen browsers are expected to work but are n
 
 ```sh
 mkdir chat-backend && cd chat-backend && npm init -y
-npm install /path/to/triple-h-chatbot-server-2.2.0.tgz /path/to/triple-h-chatbot-2.2.0.tgz
+npm install /path/to/triple-h-chatbot-server-2.3.0.tgz /path/to/triple-h-chatbot-2.3.0.tgz
 cp node_modules/@triple-h/chatbot-server/projects.example.json projects.json
 ```
 
@@ -86,7 +86,7 @@ The external check uses a clearly labelled fictional sign-in service for this:
 ## 3a. React
 
 ```sh
-npm install /path/to/triple-h-chatbot-2.2.0.tgz      # react and react-dom 18 or 19 are peer dependencies
+npm install /path/to/triple-h-chatbot-2.3.0.tgz      # react and react-dom 18 or 19 are peer dependencies
 ```
 
 ```tsx
@@ -109,7 +109,7 @@ Working example: [examples/consumers/react-app](../examples/consumers/react-app)
 ## 3b. Plain HTML (no build tool)
 
 ```sh
-npm install /path/to/triple-h-chatbot-2.2.0.tgz
+npm install /path/to/triple-h-chatbot-2.3.0.tgz
 cp node_modules/@triple-h/chatbot/dist/embed/chatbot-embed.js public/vendor/
 ```
 
@@ -135,7 +135,7 @@ The widget renders in a Shadow DOM, so page styles do not leak in. Working examp
 ## 3c. Headless (Node ≥ 20.11 or any browser code)
 
 ```sh
-npm install /path/to/triple-h-chatbot-2.2.0.tgz      # React is not needed
+npm install /path/to/triple-h-chatbot-2.3.0.tgz      # React is not needed
 ```
 
 ```js
@@ -147,6 +147,8 @@ await client.submit(id, { clientSubmissionId: newId(), message: "Hello" }); // q
 const watcher = client.watch(id, { onEvent: (e) => console.log(e.event) });   // live view; closing it stops nothing
 await client.stopQueue(id);    // Stop: cancels the running answer and pauses
 await client.resumeQueue(id);  // explicit Resume
+const file = await client.exportConversation(id, "markdown");   // { filename, contentType, text }; "json" for the full record
+await client.deleteConversation(id);   // owner only; watchers get `conversation.deleted`; repeat → alreadyDeleted
 ```
 
 Errors are `ChatbotError` with `status` and `code`; `authRequired` means "sign in again" (nothing is retried for you).
@@ -163,6 +165,8 @@ Working example with checks: [examples/consumers/headless/index.mjs](../examples
 | 401 / "Reconnect" in the panel | The token is missing, expired, has the wrong `iss`/`aud`, or the key does not match. |
 | 403 `not_a_member` | The token's `chatbot_projects` claim does not include the project id. |
 | Two copies of React / "Invalid hook call" | Do not bundle React twice: the package lists react as a peer; check `npm ls react`. |
+| `DELETE`/export returns 404 for a conversation you can see elsewhere | It belongs to another user or tenant, or it was already deleted (also by retention). Both answers are identical on purpose. |
+| Retention deletes nothing | Expected until `chatbot-server retention activate --project <id> --confirm <total>`; after editing the policy, plan and activate again (`policy_changed`). |
 | Plain HTML: `TripleHChatbot is undefined` | The script tag must load `chatbot-embed.js` before your `mount` call (or use `defer` on both). |
 
 ## How this is verified
@@ -176,6 +180,7 @@ Working example with checks: [examples/consumers/headless/index.mjs](../examples
 3. creates an isolated database, runs `chatbot-server migrate`, starts the installed backend in production mode with
    the fictional sign-in, builds the React app (TypeScript strict, `skipLibCheck: false`), and type-checks the
    headless app with NodeNext resolution;
-4. runs the headless checks and the browser checks ([e2e-external](../e2e-external)).
+4. runs the headless checks (including export and delete) and the browser checks ([e2e-external](../e2e-external)),
+   including Export and Delete in the React 18 and React 19 apps.
 
 `npm run external:serve` starts the installed apps again for manual review.

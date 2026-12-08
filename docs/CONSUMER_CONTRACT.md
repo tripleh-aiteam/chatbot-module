@@ -9,12 +9,19 @@ clearly labelled example services (see "Verification levels").
 
 ## Verification levels
 
-The checklist and the PR use two levels. They are never merged into one claim.
+The checklist and the PR label every capability claim with exactly one of these. They are never merged into one claim.
 
-| Level | Meaning |
+| Label | Meaning |
 |---|---|
-| **Verified with an example service** | The adapter contract works end to end against an example that ships with this repository and is labelled as such: the fictional dev IdP (`scripts/dev-idp.mjs`), the FAKE upstream (`scripts/fake-upstream.mjs`), the example FastAPI service (`examples/fastapi-adapter`), in-test fake gateways, local Ollama models. |
-| **Verified against a real consuming application** | The same contract works against the real application's identity provider, search service and backend. **No application has reached this level yet.** Each one is a separate integration task. |
+| **Adapter-tested** | Works end to end against a fake or example service that ships with this repository and is labelled as such: the fictional dev IdP (`scripts/dev-idp.mjs`), the FAKE upstream (`scripts/fake-upstream.mjs`), the example FastAPI service (`examples/fastapi-adapter`), in-test gateways. |
+| **Real-local-model-tested** | Called a real model running locally (Ollama) in `npm run test:live`. |
+| **Real-cloud-provider-tested** | Called a real hosted model provider. **None so far.** The `openai-compatible` adapter has only been tested against fake gateways. |
+| **External-consumer-tested** | Installed from the packed tarballs into fictional apps outside the repository (`npm run external:check`). |
+| **Not tested** | Implemented or documented, but not exercised by a test. |
+
+**Verified against a real consuming application** is a further level: the same contract works against that
+application's identity provider, search service and backend. **No application has reached it yet.** Each application
+is a separate integration task.
 
 ## 1. Project registration (always)
 
@@ -79,6 +86,23 @@ Details: [SECURITY.md §1](SECURITY.md#1-identity-who-is-asking).
 The module owns its storage: `CHATBOT_STORAGE=postgres` with `DATABASE_URL` (migrations in
 `packages/server/src/db/migrations`, run with `npm run db:migrate`), or `memory` for demos. It never reads or
 writes the application's database. Attachments go to `CHATBOT_ATTACHMENTS_DIR`.
+
+### 5a. Data lifecycle (2.3)
+
+The module implements export, owner deletion, file clean-up and retention ([DATA_LIFECYCLE.md](DATA_LIFECYCLE.md)).
+The consumer decides:
+
+- **The retention policy** per project (`retention` in the projects file), and who activates it
+  (`chatbot-server retention activate`). Nothing expires until it is activated.
+- **What to tell users**: deletion stops generation but cannot recall text already sent to the model provider. Choose
+  providers and agreements accordingly.
+- **Backups and logs**: their own retention, and the restore procedure, which must re-apply the deletion ledger
+  (DATA_LIFECYCLE §7).
+- **UI**: the panel's Conversation menu is on by default. Hide it with `conversationControls={false}` if the
+  application offers its own controls through `ChatClient.exportConversation` and `deleteConversation`.
+
+Whether this satisfies a particular law or contract is the consumer's assessment. The module does not certify
+compliance.
 
 ## 6. Navigation and tools (actions)
 

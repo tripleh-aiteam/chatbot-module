@@ -21,6 +21,7 @@ import {
   type ChatClientOptions,
   type Citation,
   type ConversationEvent,
+  type ExportFormat,
   type Message,
   type ProjectInfo,
   type QueueItem,
@@ -73,6 +74,11 @@ export interface UseChatOptions extends ChatClientOptions {
 
 export type SendResult = "sent" | "queued" | "full" | "ignored" | "auth_required" | "failed";
 
+/** deleted: gone (also when it was already gone); failed / auth_required: nothing changed; ignored: no conversation. */
+export type DeleteResult = "deleted" | "failed" | "auth_required" | "ignored";
+
+export type NoticeKind = "reset_failed" | "conflict" | "error" | "deleted" | "deleted_elsewhere" | "delete_failed" | "export_failed";
+
 export interface UseChat {
   project: ProjectInfo | null;
   projectError: string | null;
@@ -98,9 +104,10 @@ export interface UseChat {
   /**
    * What the notice is about, so a UI can show its own (translated) text: `reset_failed` (New chat could not cancel
    * the previous conversation's waiting messages; they stay there), `conflict` (the message changed or already
-   * started; the list was refreshed), `error` (the server's message).
+   * started; the list was refreshed), `deleted` (this tab deleted the conversation), `deleted_elsewhere` (another tab
+   * or a retention policy deleted it), `delete_failed` / `export_failed` (nothing changed), `error` (the server's message).
    */
-  noticeKind: "reset_failed" | "conflict" | "error" | null;
+  noticeKind: NoticeKind | null;
   dismissNotice: () => void;
   conversationId: string | null;
   /** True after a 401: the session ended. Nothing is sent or resumed until reconnect(). */
@@ -126,8 +133,20 @@ export interface UseChat {
   dequeue: (itemId: string) => Promise<void>;
   /** Remove every waiting message shown here. */
   clearQueue: () => Promise<void>;
-  /** Start a new conversation. Waiting messages of the old one are cancelled there (never moved). */
+  /** Start a new conversation. Waiting messages of the old one are cancelled there (never moved). Nothing is deleted. */
   reset: () => Promise<void>;
+  /**
+   * Export the current conversation (attachment files are not included). Returns the file name and text for a
+   * download, or null when it failed (see notice) or there is no conversation yet.
+   */
+  exportConversation: (format: ExportFormat) => Promise<{ filename: string; contentType: string; text: string } | null>;
+  /**
+   * Delete the current conversation for good (ask the user to confirm first). The view is cleared and reconnecting
+   * stops; a new conversation starts only when the user sends the next message. Different from reset (New chat).
+   */
+  deleteConversation: () => Promise<DeleteResult>;
+  /** An export or deletion is in progress (disable the controls). */
+  lifecycleBusy: "exporting" | "deleting" | null;
   upload: (file: File) => Promise<AttachmentRef>;
   client: ChatClient;
 }
@@ -165,8 +184,9 @@ export function useChat(options: UseChatOptions): UseChat {
   const [connection, setConnection] = useState<WatchStatus | "idle">("idle");
   const [authRequired, setAuthRequired] = useState(false);
   const [unsentText, setUnsentText] = useState<string | null>(null);
-  const [noticeState, setNoticeState] = useState<{ kind: "reset_failed" | "conflict" | "error"; text: string } | null>(null);
-  const setNotice = useCallback((text: string | null, kind: "reset_failed" | "conflict" | "error" = "error") => setNoticeState(text ? { kind, text } : null), []);
+  const [noticeState, setNoticeState] = useState<{ kind: NoticeKind; text: string } | null>(null);
+  const setNotice = useCallback((text: string | null, kind: NoticeKind = "error") => setNoticeState(text ? { kind, text } : null), []);
+  const [lifecycleBusy, setLifecycleBusy] = useState<"exporting" | "deleting" | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   // generation: changes with project/user/conversation; async results of an older generation are dropped
@@ -176,6 +196,8 @@ export function useChat(options: UseChatOptions): UseChat {
   const sendingRef = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   const creating = useRef<Promise<string> | null>(null);
+  /** The conversation this tab is deleting (its own deletion event must not read "deleted elsewhere"). */
+  const deletingRef = useRef<string | null>(null);
 
   const needAuth = useCallback(() => {
     setAuthRequired(true);
@@ -301,13 +323,27 @@ export function useChat(options: UseChatOptions): UseChat {
         case "run.finished":
           reloadSoon();
           break;
+        case "conversation.deleted":
+          // deleted in another tab or by retention: clear the view; nothing starts until the user sends again
+          if (e.data.conversationId === conversationRef.current) {
+            switchTo(null);
+            if (deletingRef.current === e.data.conversationId) setNotice("The conversation was deleted.", "deleted");
+            else setNotice("This conversation was deleted (in another tab or window, or by the retention policy).", "deleted_elsewhere");
+          }
+          break;
       }
     };
     const w = client.watch(conversationId, {
       onEvent,
       onStatus: (st) => g === gen.current && setConnection(st),
       onAuthRequired: () => g === gen.current && needAuth(),
-      onError: (e) => g === gen.current && setNotice(e.message),
+      onError: (e) => {
+        if (g !== gen.current) return;
+        if (e.status === 404 && conversationRef.current === conversationId) {
+          switchTo(null);
+          setNotice("This conversation no longer exists (it was deleted).", "deleted_elsewhere");
+        } else setNotice(e.message);
+      },
     });
     // while messages wait, refresh the owner's authorization now and then (the server starts queued messages only
     // while it is valid); a host whose session ended gets the Reconnect state instead
@@ -324,7 +360,7 @@ export function useChat(options: UseChatOptions): UseChat {
       clearInterval(keepAuthorized);
       setConnection("idle");
     };
-  }, [client, conversationId, authRequired, loadMessages, applySnapshot, needAuth]);
+  }, [client, conversationId, authRequired, loadMessages, applySnapshot, needAuth, switchTo, setNotice]);
 
   /** Run submissions one after another (keeps the user's submission order). */
   const serial = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
@@ -485,6 +521,57 @@ export function useChat(options: UseChatOptions): UseChat {
     }
   }, [client, switchTo, needAuth]);
 
+  const exportConversation = useCallback(
+    async (format: ExportFormat) => {
+      const cid = conversationRef.current;
+      if (!cid) return null;
+      const g = gen.current;
+      setLifecycleBusy("exporting");
+      try {
+        const out = await client.exportConversation(cid, format);
+        return g === gen.current ? out : null;
+      } catch (e) {
+        if (g !== gen.current) return null;
+        if (e instanceof ChatbotError && e.authRequired) needAuth();
+        else setNotice(`The export failed: ${e instanceof ChatbotError ? e.message : "network error"}`, "export_failed");
+        return null;
+      } finally {
+        if (g === gen.current) setLifecycleBusy(null);
+      }
+    },
+    [client, needAuth, setNotice],
+  );
+
+  const deleteConversation = useCallback(async (): Promise<DeleteResult> => {
+    const cid = conversationRef.current;
+    if (!cid) return "ignored";
+    const g = gen.current;
+    setLifecycleBusy("deleting");
+    deletingRef.current = cid;
+    try {
+      await client.deleteConversation(cid);
+    } catch (e) {
+      const gone = e instanceof ChatbotError && e.status === 404; // already gone: the outcome the user asked for
+      if (!gone) {
+        if (g === gen.current) {
+          setLifecycleBusy(null);
+          if (e instanceof ChatbotError && e.authRequired) needAuth();
+          else setNotice(`The conversation was not deleted: ${e instanceof ChatbotError ? e.message : "network error"}`, "delete_failed");
+        }
+        deletingRef.current = null;
+        return e instanceof ChatbotError && e.authRequired ? "auth_required" : "failed";
+      }
+    }
+    deletingRef.current = null;
+    // switchTo bumps the generation: late results of the deleted conversation can no longer touch the view
+    if (g === gen.current && conversationRef.current === cid) {
+      switchTo(null);
+      setNotice("The conversation was deleted.", "deleted");
+    }
+    setLifecycleBusy(null);
+    return "deleted";
+  }, [client, needAuth, setNotice, switchTo]);
+
   const reconnect = useCallback(async () => {
     // Ask the host for a fresh token (if it supplies tokens), then check with the server that the caller is accepted
     // again: this works the same for token hosts and for cookie/demo hosts. Nothing is sent or resumed here.
@@ -566,6 +653,9 @@ export function useChat(options: UseChatOptions): UseChat {
     dequeue,
     clearQueue,
     reset,
+    exportConversation,
+    deleteConversation,
+    lifecycleBusy,
     upload,
     client,
   };

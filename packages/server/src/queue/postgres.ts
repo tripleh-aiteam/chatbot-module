@@ -26,7 +26,7 @@ import {
 
 export const QUEUE_CHANNEL = "chatbot_queue";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ITEM_COLS = `id, conversation_id, client_submission_id, position, state, content, attachment_ids, options, version, attempts,
+export const ITEM_COLS = `id, conversation_id, client_submission_id, position, state, content, attachment_ids, options, version, attempts,
   decision_pending, last_run_id, user_message_id, answer_message_id, error_code, error_message, created_at, updated_at`;
 const interval = (ms: number) => `make_interval(secs => ${Math.max(0, Math.round(ms)) / 1000})`;
 
@@ -52,10 +52,24 @@ export class PostgresQueueStore implements QueueStore {
       return out;
     } catch (e) {
       await c.query("ROLLBACK").catch(() => undefined);
-      throw e;
+      throw gone(e);
     } finally {
       c.release();
     }
+  }
+
+  /**
+   * Locks the attachments a submission links (FOR KEY SHARE) so a conversation deletion cannot remove them between
+   * the check and the commit (lifecycle/postgres.ts locks them FOR UPDATE before deciding what is still used).
+   */
+  private async lockAttachments(c: Client, owner: Owner, ids: string[]) {
+    if (!ids.length) return;
+    const unique = [...new Set(ids)];
+    const { rows } = await c.query(
+      "SELECT id FROM attachments WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND project_id = $3 AND user_id = $4 FOR KEY SHARE",
+      [unique.filter((x) => UUID.test(x)), owner.tenantId, owner.projectId, owner.subject],
+    );
+    if (rows.length !== unique.length) throw new QueueError(400, "attachment_not_found", "One or more attachments were not found.");
   }
 
   /** Upserts (when auth is given) and locks the conversation's queue row for this owner. */
@@ -107,7 +121,9 @@ export class PostgresQueueStore implements QueueStore {
        WHERE conversation_queues.tenant_id = EXCLUDED.tenant_id AND conversation_queues.project_id = EXCLUDED.project_id
          AND conversation_queues.owner_subject = EXCLUDED.owner_subject`,
       [cid, owner.tenantId, owner.projectId, owner.subject, JSON.stringify(auth.snapshot), auth.validUntil],
-    );
+    ).catch((e) => {
+      throw gone(e);
+    });
   }
 
   async submit(owner: Owner, cid: string, n: NewItem, auth: Authorization, limits: QueueLimits) {
@@ -123,6 +139,7 @@ export class PostgresQueueStore implements QueueStore {
         if (existing.rows[0].submission_fingerprint !== n.fingerprint) throw new QueueError(409, "idempotency_conflict", "This submission id was already used for a different message.", item);
         return { item, created: false };
       }
+      await this.lockAttachments(c, owner, n.attachmentIds);
       const pending = await c.query("SELECT count(*)::int AS n FROM queue_items WHERE conversation_id = $1 AND state = 'queued'", [cid]);
       if (pending.rows[0].n >= limits.maxPending) throw new QueueError(429, "queue_full", `At most ${limits.maxPending} messages can wait in this conversation.`);
       const { rows } = await c.query(
@@ -131,6 +148,7 @@ export class PostgresQueueStore implements QueueStore {
         [cid, owner.tenantId, owner.projectId, owner.subject, n.clientSubmissionId, n.fingerprint, q.next_position, n.content, n.attachmentIds, JSON.stringify(n.options)],
       );
       await this.bump(c, cid, "next_position = next_position + 1");
+      await activity(c, cid);
       notify(cid);
       return { item: toItem(rows[0]), created: true };
     });
@@ -203,6 +221,8 @@ export class PostgresQueueStore implements QueueStore {
       const item = await this.item(c, owner, cid, itemId);
       if (item.state !== "queued") throw notPending(item);
       if (item.version !== version) throw stale(item);
+      await this.lockAttachments(c, owner, patch.attachmentIds);
+      await activity(c, cid);
       const { rows } = await c.query(
         `UPDATE queue_items SET content = $2, attachment_ids = $3, version = version + 1, updated_at = clock_timestamp() WHERE id = $1 RETURNING ${ITEM_COLS}`,
         [itemId, patch.content, patch.attachmentIds],
@@ -459,6 +479,7 @@ export class PostgresQueueStore implements QueueStore {
            updated_at = clock_timestamp(), finished_at = clock_timestamp() WHERE id = $1`,
         [run.item_id, o.state, err?.code ?? null, err?.message ?? null],
       );
+      await activity(c, run.conversation_id);
       // mirrors applyFinish() in memory.ts
       await this.bump(
         c,
@@ -509,8 +530,8 @@ export class PostgresQueueStore implements QueueStore {
     return changed;
   }
 
-  /** LISTEN for queue changes from every server process. Returns a stop function. */
-  async listen(onChange: (conversationId: string) => void): Promise<() => Promise<void>> {
+  /** LISTEN for queue changes from every server process ("<conversationId>" or "deleted:<conversationId>"). */
+  async listen(onChange: (payload: string) => void): Promise<() => Promise<void>> {
     if (!this.databaseUrl) return async () => {};
     const client = new pg.Client({ connectionString: this.databaseUrl });
     await client.connect();
@@ -529,7 +550,17 @@ export class PostgresQueueStore implements QueueStore {
   }
 }
 
-function toItem(r: any): QueueItem {
+/** Meaningful activity (a submission, an edit, an answer started or ended): the retention clock restarts. */
+async function activity(c: Client, cid: string) {
+  await c.query("UPDATE conversations SET updated_at = now() WHERE id = $1", [cid]);
+}
+
+/** The conversation was deleted while this operation ran (its row vanished under a foreign key): 404, not 500. */
+function gone(e: unknown): unknown {
+  return (e as { code?: string })?.code === "23503" ? new QueueError(404, "conversation_not_found", "This conversation does not exist for this user.") : e;
+}
+
+export function toItem(r: any): QueueItem {
   return {
     id: r.id,
     conversationId: r.conversation_id,

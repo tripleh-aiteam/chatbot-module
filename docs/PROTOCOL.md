@@ -32,6 +32,8 @@ Every path is relative to the backend's base URL.
 | `GET /v1/projects/:id/conversations` | — | `{ conversations: Conversation[] }` for this user |
 | `POST /v1/projects/:id/conversations` | `{ title?, clientRequestId? }` | `201 Conversation`. With `clientRequestId`, a repeat returns the same conversation (`200`). |
 | `GET /v1/projects/:id/conversations/:cid/messages` | — | `{ messages: Message[] }`, oldest first; `404` if the conversation belongs to someone else |
+| `GET /v1/projects/:id/conversations/:cid/export?format=json\|markdown` | — | The conversation as a download (2.3, owner only); see [Export and deletion](#export-and-deletion-23) |
+| `DELETE /v1/projects/:id/conversations/:cid` | — | `ConversationDeleteResponse` (2.3, owner only); see [Export and deletion](#export-and-deletion-23) |
 | `POST /v1/projects/:id/chat` | `ChatRequest` | `ChatResponse { conversationId, message, actions? }`. Goes through the queue; `409 conversation_paused` when the conversation is paused. |
 | `POST /v1/projects/:id/chat/stream` | `ChatRequest` | `text/event-stream` of the events below. Goes through the queue (first event `queued`). Closing it does **not** stop the answer. |
 | *queue endpoints* | | see [Message queue](#message-queue-22) below |
@@ -175,12 +177,16 @@ event: run.token      data: {"runId","messageId","offset":0,"delta":"The notice 
 event: run.action     data: {"runId","messageId","action":{…}}
 event: run.finished   data: {"runId","itemId","messageId","state":"completed"}
 event: auth_expired   data: {}
+event: conversation.deleted  data: {"conversationId"}
 ```
 
 - The first event is always a snapshot. After every change another snapshot follows.
 - There is no replay. A client that reconnects gets a fresh snapshot, whose `active.text` holds the answer so far.
   `run.token.offset` lets it drop text it already has (`applyToken` in the client), so nothing is shown twice.
 - `auth_expired` is sent, and the stream ends, when the token that opened it expires. Reconnect with a new token.
+- `conversation.deleted` (2.3) is sent, and the stream ends, when the conversation is deleted, by its owner in any tab
+  or by retention. **Do not reconnect**: the conversation is gone, and every request for it now returns `404`.
+  `ChatClient.watch` stops by itself with status `closed`.
 - Closing the stream changes nothing on the server.
 
 ### Lifecycle
@@ -217,6 +223,51 @@ event: auth_expired   data: {}
 | Crash / kill | After the lease expires (30 s), another process (or the restarted one) marks the run lost: `interrupted` + `recovery` if the model call had started, otherwise requeued. |
 | Provider failure | `failed` with a user-safe error; the conversation pauses `failed`. Details stay in the server log. |
 | Sign-in expired before the next item | The conversation pauses `auth_required`; Resume needs a valid token. |
+| Conversation deleted (2.3) | Waiting items are deleted and never start; a running answer is aborted and its result discarded (late writes fail their fence); streams get `conversation.deleted`. Text already sent to the provider is not recalled. |
+
+## Export and deletion (2.3)
+
+Full semantics: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md).
+
+**`GET BASE/export?format=json|markdown`** (default `json`). The answer is `200` with
+`content-disposition: attachment; filename="chatbot-conversation-YYYY-MM-DD-xxxxxxxx.json|md"`,
+`cache-control: no-store` and `x-content-type-options: nosniff`. Errors are `400 invalid_format`,
+`404 conversation_not_found` (also for other users and tenants) and `413 export_too_large` (more than 5,000 messages
+or 20 MiB; never cut short).
+
+`ConversationExport` (JSON):
+
+```jsonc
+{
+  "format": "triple-h-chatbot.conversation-export", "version": 1, "exportedAt": "…",
+  "notices": { "attachments": "…", "actions": "…", "citations": "…", "modelInput": "…" },
+  "conversation": { "id", "projectId", "title", "createdAt", "updatedAt" },
+  "queue": { "state", "pauseReason?" },
+  "messages": [{
+    "id", "role", "status", "content", "createdAt",
+    "citations?": [{ "index", "title", "sourceId", "url?", "available", "snippet?" }],  // snippet only while available
+    "attachments?": [{ "id", "name", "contentType", "sizeBytes", "contentIncluded": false }],
+    "recordedActions?": [{ "inert": true, "action": { … } }],
+    "error?": { "code", "message" }
+  }],
+  "unansweredSubmissions": [{ "position", "state", "content", "attachments", "createdAt", "error?" }]
+}
+```
+
+The export includes no tokens, keys, storage paths, extracted file text, provider configuration or retrieval
+internals. Exporting does not change what future answers may use as model input.
+
+**`DELETE BASE`**:
+
+```json
+{ "conversationId": "…", "deleted": true, "alreadyDeleted": false, "stoppedAnswers": 0, "attachmentsDeleted": 1, "attachmentsKept": 0 }
+```
+
+- The owner's repeat returns `alreadyDeleted: true`.
+- Everyone else gets `404 conversation_not_found`, whether the conversation exists, never existed, or was already
+  deleted.
+- Attachment files are removed shortly after the call by the server's clean-up worker. Attachments that another of the
+  owner's conversations still links are kept (`attachmentsKept`). Knowledge documents are never deleted.
 
 ## Legacy 1.x routes
 

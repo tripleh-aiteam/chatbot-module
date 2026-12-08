@@ -3,8 +3,8 @@
 //   node index.mjs                (CHATBOT_API_URL default http://127.0.0.1:4511, IDP_URL default http://127.0.0.1:4513)
 //
 // It signs in through the (fictional) host sign-in service, submits messages to the server's queue, follows the live
-// events, stops a running answer and resumes, removes a waiting message, and shows how errors arrive. Every step is
-// checked; the script exits with code 1 when one fails.
+// events, stops a running answer and resumes, removes a waiting message, exports the conversation, deletes it, and shows
+// how errors arrive. Every step is checked; the script exits with code 1 when one fails.
 import { ChatClient, ChatbotError, applyToken, newId } from "@triple-h/chatbot/client";
 
 const API = process.env.CHATBOT_API_URL ?? "http://127.0.0.1:4511";
@@ -113,7 +113,30 @@ const after = await client.messages(cid);
 check("the removed message produced no answer", !after.some((m) => m.role === "user" && m.content.startsWith("This one will be removed")), `${after.length} messages`);
 void d;
 
+// 5. Export (JSON + Markdown), then delete: the watcher is told, and the conversation is gone for good
+const exported = await client.exportConversationJson(cid);
+check("JSON export has the conversation, its messages and the notices", exported.conversation.id === cid && exported.messages.length === after.length && /not included/.test(exported.notices.attachments));
+check("the export marks the stopped answer as cancelled", exported.messages.filter((m) => m.role === "assistant")[1]?.status === "cancelled");
+const md = await client.exportConversation(cid, "markdown");
+check("Markdown export is a transcript with a safe file name", md.text.includes("Lumen kettle") && /^chatbot-conversation-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.md$/.test(md.filename), md.filename);
+check("the export contains no token", !/eyJ[A-Za-z0-9_-]{10,}|Bearer/.test(JSON.stringify(exported) + md.text));
+const bob = new ChatClient({ baseUrl: API, projectId: PROJECT, getToken: tokenFor("bob") });
+const bobDelete = await errorOf(() => bob.deleteConversation(cid));
+check("another user cannot delete it (404, existence not revealed)", bobDelete instanceof ChatbotError && bobDelete.status === 404, bobDelete?.code);
+let sawDeleted = false;
 watcher.close();
+const watcher2 = client.watch(cid, { onEvent: (ev) => ev.event === "conversation.deleted" && (sawDeleted = true) });
+await until("the watcher to connect", async () => (await client.queue(cid)) && true);
+await sleep(300);
+const deleted = await client.deleteConversation(cid);
+check("the owner deletes it", deleted.deleted && !deleted.alreadyDeleted, JSON.stringify(deleted));
+await until("the watcher to be told", async () => sawDeleted, 10_000).catch(() => null);
+check("a watcher receives conversation.deleted", sawDeleted);
+const gone = await errorOf(() => client.messages(cid));
+check("afterwards its messages are 404", gone instanceof ChatbotError && gone.status === 404, gone?.code);
+check("deleting again is safe (alreadyDeleted)", (await client.deleteConversation(cid)).alreadyDeleted);
+watcher2.close();
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 process.exitCode = failed.length ? 1 : 0;

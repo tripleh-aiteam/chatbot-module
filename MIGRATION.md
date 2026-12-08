@@ -1,8 +1,78 @@
 # Migration guide
 
+- [2.2 -> 2.3: conversation export, deletion and retention](#22---23-conversation-export-deletion-and-retention)
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.2 -> 2.3: conversation export, deletion and retention
+
+2.3 adds export (JSON and Markdown), owner deletion, reliable file clean-up, an opt-in retention policy and a
+deletion ledger for restores. Full semantics are in [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md). Nothing is
+deleted automatically after the upgrade: retention needs a policy in `projects.json` **and** an explicit operator
+activation.
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration
+   `005_data_lifecycle.sql`:
+   - adds `conversation_deletions` (the ledger: ids, times and reason, no content), `cleanup_jobs` (the file clean-up
+     outbox), `retention_activations` and `retention_runs`;
+   - adds indexes for retention and attachment links (`conversations(project_id, updated_at)`,
+     `attachments(project_id, created_at)`, and GIN on `messages.attachment_ids` and `queue_items.attachment_ids`).
+   No existing row is changed.
+3. **Start the API.** It refuses to start while a migration is pending. The clean-up worker starts with it, and so
+   does the retention schedule, which does nothing until a policy is activated.
+4. **Update the clients** to `@triple-h/chatbot` 2.3.0 for the Export and Delete controls. Older clients keep
+   working, but they do not know `conversation.deleted`. A 2.2 client watching a conversation that is deleted
+   elsewhere reconnects, gets `404`, and shows its usual "not found" handling.
+
+### Behaviour changes callers can see
+
+- New endpoints: `GET …/conversations/:cid/export` and `DELETE …/conversations/:cid` ([PROTOCOL](docs/PROTOCOL.md#export-and-deletion-23)).
+- New event `conversation.deleted` on `GET …/events`. The stream ends after it.
+- `conversations.updatedAt` now means **last meaningful activity**. It moves on submit, edit, answer start and
+  answer finish, not on reads, polling or exports. Retention measures age from it.
+- Submitting to, or editing in, a conversation that was deleted at the same moment returns `404` instead of a
+  database error.
+- CORS exposes `content-disposition`, so browsers can read the export file name.
+- `ChatPanel` shows a **Conversation ▾** menu (Export JSON, Export Markdown, Delete conversation…). Hide it with
+  `conversationControls={false}` (React) or `conversationControls: false` (embed). Pass `onExport` to handle the file
+  yourself instead of the browser download.
+
+### Optional: retention
+
+1. Add a `retention` block to a project ([DATA_LIFECYCLE §5](docs/DATA_LIFECYCLE.md#5-retention)). `enabled` must be
+   an explicit boolean.
+2. `chatbot-server retention plan --project <id>`: read the TOTAL.
+3. `chatbot-server retention activate --project <id> --confirm <TOTAL>`.
+4. Optional: `CHATBOT_RETENTION_INTERVAL_MINUTES` (default 60; `0` = run only from the command line).
+
+Changing the policy later stops automatic deletion (`policy_changed`) until you plan and activate it again.
+
+### Before any restore from backup
+
+Export the deletion ledger first (`chatbot-server deletions export --out ledger.json`). After restoring, run
+`chatbot-server deletions reapply --in ledger.json` before users are let in
+([DATA_LIFECYCLE §7](docs/DATA_LIFECYCLE.md#7-restore-without-resurrection)).
+
+### Custom storage implementations
+
+`Storage` has a new required member, `lifecycle: LifecycleStore` (`packages/server/src/lifecycle/types.ts`).
+`createPostgresStorage` and `createMemoryStorage` provide it. A custom `Storage` must implement it, or reuse one of
+those. The contract is:
+
+- deletion is one atomic step: the ledger entry and the clean-up jobs commit with the data;
+- late queue writes fail after deletion;
+- attachment ownership comes from stored links only.
+
+The race tests in `packages/server/test/lifecycle.test.ts` are the reference.
+
+### Memory mode
+
+Export and delete work the same way. The ledger, the clean-up jobs and retention activations live only in process
+memory, and the lifecycle command-line tools need PostgreSQL.
 
 ## 2.1 -> 2.2: server-side message queue
 

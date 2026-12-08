@@ -49,6 +49,9 @@ export function assertAuthPolicy(projects: ProjectRegistry, policy: AuthPolicy):
     if (p.provider.kind === "mock" && p.provider.faults && policy.environment !== "development") {
       problems.push(`project "${p.id}": provider.faults (fault injection) is development-only and is refused in production`);
     }
+    if (p.devLifecycleControls && policy.environment !== "development") {
+      problems.push(`project "${p.id}": devLifecycleControls (simulated clean-up failures, back-dating) is development-only and is refused in production`);
+    }
     if (p.auth.kind === "demo") {
       if (policy.environment !== "development") problems.push(`project "${p.id}" uses demo identity, which is refused when CHATBOT_ENV=production`);
       else if (!policy.allowDemoAuth) problems.push(`project "${p.id}" uses demo identity: set CHATBOT_ALLOW_DEMO_AUTH=true (development only) or configure verified auth`);

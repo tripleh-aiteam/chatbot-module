@@ -110,10 +110,12 @@ export class MemoryQueueStore implements QueueStore {
   }
 
   async touch(owner: Owner, conversationId: string, auth: Authorization): Promise<void> {
+    if (!this.conversations.conversationSync(conversationId)) throw new QueueError(404, "conversation_not_found", "This conversation does not exist for this user.");
     this.refreshAuth(this.ensure(owner, conversationId, auth), auth);
   }
 
   async submit(owner: Owner, conversationId: string, n: NewItem, auth: Authorization, limits: QueueLimits) {
+    if (!this.conversations.conversationSync(conversationId)) throw new QueueError(404, "conversation_not_found", "This conversation does not exist for this user.");
     const q = this.ensure(owner, conversationId, auth);
     this.refreshAuth(q, auth);
     const existing = this.itemsOf(conversationId).find((i) => sameOwner(i.owner, owner) && i.clientSubmissionId === n.clientSubmissionId);
@@ -121,6 +123,7 @@ export class MemoryQueueStore implements QueueStore {
       if (existing.fingerprint !== n.fingerprint) throw new QueueError(409, "idempotency_conflict", "This submission id was already used for a different message.", pub(existing));
       return { item: pub(existing), created: false };
     }
+    if (!this.conversations.hasAttachmentsSync(owner, n.attachmentIds)) throw new QueueError(400, "attachment_not_found", "One or more attachments were not found.");
     if (this.itemsOf(conversationId).filter((i) => i.state === "queued").length >= limits.maxPending) {
       throw new QueueError(429, "queue_full", `At most ${limits.maxPending} messages can wait in this conversation.`);
     }
@@ -144,6 +147,7 @@ export class MemoryQueueStore implements QueueStore {
     };
     this.items.set(item.id, item);
     this.bump(q);
+    this.conversations.touchSync(conversationId);
     return { item: pub(item), created: true };
   }
 
@@ -177,6 +181,8 @@ export class MemoryQueueStore implements QueueStore {
     const item = this.ownedItem(owner, conversationId, itemId);
     if (item.state !== "queued") throw notPending(pub(item));
     if (item.version !== version) throw stale(pub(item));
+    if (!this.conversations.hasAttachmentsSync(owner, patch.attachmentIds)) throw new QueueError(400, "attachment_not_found", "One or more attachments were not found.");
+    this.conversations.touchSync(conversationId);
     item.content = patch.content;
     item.attachmentIds = [...patch.attachmentIds];
     this.touchItem(item);
@@ -377,6 +383,7 @@ export class MemoryQueueStore implements QueueStore {
     this.touchItem(item);
     applyFinish(q, o);
     this.bump(q);
+    this.conversations.touchSync(run.conversationId);
     return true;
   }
 
@@ -413,6 +420,45 @@ export class MemoryQueueStore implements QueueStore {
   }
 
   async close(): Promise<void> {}
+
+  // --- synchronous helpers for the memory lifecycle store ------------------------------------------------------------
+  /** Removes the conversation's queue, items and runs. Returns the runs that were active (their fences now fail). */
+  purgeSync(conversationId: string): string[] {
+    const active: string[] = [];
+    for (const [id, r] of this.runs) {
+      if (r.conversationId !== conversationId) continue;
+      if (r.state === "running") active.push(id);
+      this.runs.delete(id);
+    }
+    for (const [id, i] of this.items) if (i.conversationId === conversationId) this.items.delete(id);
+    this.queues.delete(conversationId);
+    return active;
+  }
+
+  itemsSync(conversationId: string): QueueItem[] {
+    return this.itemsOf(conversationId).map(pub);
+  }
+
+  /** Attachment ids linked by queue items, optionally only those of one conversation or of every other one. */
+  attachmentRefsSync(filter: { only?: string; except?: string } = {}): Set<string> {
+    const out = new Set<string>();
+    for (const i of this.items.values()) {
+      if (filter.only !== undefined && i.conversationId !== filter.only) continue;
+      if (filter.except !== undefined && i.conversationId === filter.except) continue;
+      for (const a of i.attachmentIds) out.add(a);
+    }
+    return out;
+  }
+
+  /** A run is answering now (lease valid). */
+  activeSync(conversationId: string, now = Date.now()): boolean {
+    return [...this.runs.values()].some((r) => r.conversationId === conversationId && r.state === "running" && r.leaseUntil > now);
+  }
+
+  stateSync(conversationId: string): Pick<QueueSnapshot, "state" | "pauseReason"> {
+    const q = this.queues.get(conversationId);
+    return { state: q?.state ?? "idle", pauseReason: q?.state === "paused" ? q.pauseReason : undefined };
+  }
 }
 
 /** The conversation's next state after a run ends (shared rule, mirrored in SQL in postgres.ts). */

@@ -6,6 +6,7 @@
  *   chatbot-server migrate    apply pending SQL migrations to DATABASE_URL
  *   chatbot-server seed       load the FICTIONAL demo documents (only for the bundled demo project ids)
  *   chatbot-server classify   classify legacy (2.0) documents, see MIGRATION.md
+ *   chatbot-server retention | cleanup | deletions …   data lifecycle (docs/DATA_LIFECYCLE.md)
  *   chatbot-server --version | --help
  *
  * Relative paths (.env, CHATBOT_PROJECTS_FILE, "file:" secrets, CHATBOT_ATTACHMENTS_DIR) are resolved from the
@@ -15,12 +16,21 @@ import { SERVER_VERSION } from "./config.js";
 
 const HELP = `chatbot-server ${SERVER_VERSION} — reference backend for @triple-h/chatbot
 
-Usage: chatbot-server [start|migrate|seed|classify] [options]
+Usage: chatbot-server [start|migrate|seed|classify|retention|cleanup|deletions] [options]
 
   start      Start the API (default). Reads .env from the current directory when present.
   migrate    Apply pending SQL migrations to DATABASE_URL (PostgreSQL with pgvector).
   seed       Load the fictional demo documents for the bundled demo project ids.
   classify   Classify legacy 2.0 documents (see MIGRATION.md).
+
+Data lifecycle (PostgreSQL; see docs/DATA_LIFECYCLE.md):
+  retention plan [--project id] [--json]         dry run: what the retention policy would delete now
+  retention activate --project id --confirm N    switch on the configured policy (N = the plan's TOTAL)
+  retention run [--project id]                   apply active policies now (bounded batches)
+  retention deactivate --project id              stop automatic expiry for a project
+  cleanup status | run [--retry-now]             attachment-file clean-up jobs left by deletions
+  deletions export --out file [--since ISO]      deletion ledger (ids only) for restores
+  deletions reapply --in file                    after restoring a backup: delete again what had been deleted
 
 Main environment variables:
   CHATBOT_PROJECTS_FILE   projects file(s), comma-separated (default ./projects.json)
@@ -45,6 +55,9 @@ if (flags.includes("--version") || flags.includes("-v")) {
     migrate: "./db/migrate.js",
     seed: "./db/seed.js",
     classify: "./db/classify.js",
+    retention: "./lifecycle/cli.js",
+    cleanup: "./lifecycle/cli.js",
+    deletions: "./lifecycle/cli.js",
   };
   const target = entry[command];
   if (!target) {

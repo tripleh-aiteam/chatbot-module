@@ -2,7 +2,7 @@
  * The React panel against the REAL reference server (in-process, on a random port): queue, Stop/Resume, failure
  * recovery, edit/remove, New chat and account switching all use the server's queue contract, not a mock of it.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ChatPanel } from "../src/react/index";
@@ -311,5 +311,124 @@ describe("ChatPanel with the server queue", () => {
     await type("needs auth");
     await waitCalls(1); // only because the user pressed Send
     expect(posts).toEqual(["needs auth", "needs auth"]);
+  });
+});
+
+describe("ChatPanel conversation export and deletion", () => {
+  const convKey = (user: string) => `triple-h-chatbot:demo:${user}:conversation`;
+  async function openMenu(root: ReturnType<typeof within> | typeof screen = screen) {
+    await waitFor(() => expect((root.getByTestId("chatbot-conversation-menu") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(root.getByTestId("chatbot-conversation-menu"));
+  }
+
+  it("New chat and Delete are distinct; the menu is disabled until there is a conversation", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    expect((screen.getByTestId("chatbot-conversation-menu") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("chatbot-new-chat").textContent).not.toMatch(/delete/i);
+    expect(screen.getByTestId("chatbot-new-chat").getAttribute("title")).toMatch(/is kept/i);
+  });
+
+  it("exports JSON and Markdown of the current conversation through onExport", async () => {
+    const files: { filename: string; contentType: string; text: string }[] = [];
+    render(panel(freshUser(), { onExport: (f: (typeof files)[number]) => (files.push(f), true) }));
+    await screen.findByText("Hello from the demo");
+    await type("export me");
+    await waitCalls(1);
+    await act(async () => g.calls[0].release());
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+
+    await openMenu();
+    expect(screen.getByTestId("chatbot-conversation-actions").textContent).toMatch(/file contents are not included/i);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-export-json"));
+    });
+    await waitFor(() => expect(files).toHaveLength(1));
+    expect(files[0].filename).toMatch(/^chatbot-conversation-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.json$/);
+    const doc = JSON.parse(files[0].text);
+    expect(doc.messages.map((m: { content: string }) => m.content)).toEqual(["export me", "answer to export me (done)"]);
+    expect(await screen.findByTestId("chatbot-exported")).toBeTruthy();
+
+    await openMenu();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-export-markdown"));
+    });
+    await waitFor(() => expect(files).toHaveLength(2));
+    expect(files[1].filename).toMatch(/\.md$/);
+    expect(files[1].text).toContain("export me");
+  });
+
+  it("delete asks for confirmation; Cancel keeps it; Confirm clears the view and stops queued answers", async () => {
+    const user = freshUser();
+    render(panel(user));
+    await screen.findByText("Hello from the demo");
+    await type("running");
+    await waitCalls(1);
+    await type("waiting in queue");
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-queued-item")).toHaveLength(1));
+    const cid = localStorage.getItem(convKey(user));
+    expect(cid).toBeTruthy();
+
+    await openMenu();
+    fireEvent.click(screen.getByTestId("chatbot-delete-conversation"));
+    expect(screen.getByTestId("chatbot-delete-dialog").textContent).toMatch(/cannot be undone/i);
+    expect(document.activeElement).toBe(screen.getByTestId("chatbot-delete-cancel")); // the safe choice has focus
+    fireEvent.click(screen.getByTestId("chatbot-delete-cancel"));
+    expect(screen.queryByTestId("chatbot-delete-dialog")).toBeNull();
+    expect(screen.getAllByTestId("chatbot-turn-user")).toHaveLength(1);
+
+    await openMenu();
+    fireEvent.click(screen.getByTestId("chatbot-delete-conversation"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-delete-confirm"));
+    });
+    await waitFor(() => expect(screen.getByTestId("chatbot-deleted").getAttribute("data-kind")).toBe("deleted"));
+    expect(screen.queryByTestId("chatbot-delete-dialog")).toBeNull();
+    expect(screen.queryAllByTestId("chatbot-turn-user")).toHaveLength(0);
+    expect(screen.queryByTestId("chatbot-queue")).toBeNull();
+    expect(localStorage.getItem(convKey(user))).not.toBe(cid);
+    await sleep(150);
+    expect(queries()).toEqual(["running"]); // the queued message was never answered
+    const r = await fetch(`${base}/v1/projects/demo/conversations/${cid}/messages`, { headers: { "x-chatbot-user": user } });
+    expect(r.status).toBe(404);
+    // a new conversation only starts when the user sends something
+    expect((screen.getByTestId("chatbot-conversation-menu") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("another tab showing the same conversation is told it was deleted and clears its view", async () => {
+    const user = freshUser();
+    const first = render(panel(user));
+    await screen.findByText("Hello from the demo");
+    await type("shared between tabs");
+    await waitCalls(1);
+    await act(async () => g.calls[0].release());
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+
+    const second = render(panel(user));
+    const tabA = within(first.container);
+    const tabB = within(second.container);
+    await waitFor(() => expect(tabB.getAllByTestId("chatbot-turn-user")).toHaveLength(1));
+
+    await openMenu(tabA);
+    fireEvent.click(tabA.getByTestId("chatbot-delete-conversation"));
+    await act(async () => {
+      fireEvent.click(tabA.getByTestId("chatbot-delete-confirm"));
+    });
+    await waitFor(() => expect(tabA.getByTestId("chatbot-deleted").getAttribute("data-kind")).toBe("deleted"));
+    await waitFor(() => expect(tabB.getByTestId("chatbot-deleted").getAttribute("data-kind")).toBe("deleted_elsewhere"), { timeout: 4000 });
+    expect(tabB.queryAllByTestId("chatbot-turn-user")).toHaveLength(0);
+  });
+
+  it("speaks Korean and can hide the controls", async () => {
+    render(panel(freshUser(), { language: "ko" }));
+    await screen.findByText("Hello from the demo");
+    await type("한국어");
+    await waitCalls(1);
+    await openMenu();
+    expect(screen.getByTestId("chatbot-delete-conversation").textContent).toMatch(/삭제/);
+    cleanup();
+    render(panel(freshUser(), { conversationControls: false }));
+    await screen.findByText("Hello from the demo");
+    expect(screen.queryByTestId("chatbot-conversation-menu")).toBeNull();
   });
 });

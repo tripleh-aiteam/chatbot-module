@@ -1,6 +1,6 @@
 /** Start the reference backend:  npm run dev -w @triple-h/chatbot-server  (or node dist/main.js after a build). */
 import { buildApp } from "./app.js";
-import { loadEnvFile, readConfig } from "./config.js";
+import { loadEnvFile, readConfig, readLifecycleEnv } from "./config.js";
 import { ProjectRegistry } from "./projects.js";
 import { openAttachments, openStorage, seedDemoDocuments } from "./runtime.js";
 
@@ -9,7 +9,7 @@ async function main() {
   const config = readConfig();
   const projects = ProjectRegistry.fromFile(config.projectsFile, config.extraOrigins);
   const storage = await openStorage(config);
-  const app = await buildApp({ config, projects, storage, attachments: openAttachments(config) });
+  const app = await buildApp({ config, projects, storage, attachments: openAttachments(config), lifecycle: readLifecycleEnv() });
 
   if (config.storage === "memory") {
     const n = await seedDemoDocuments(storage, projects);

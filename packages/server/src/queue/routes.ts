@@ -132,7 +132,11 @@ export function registerQueueRoutes(app: FastifyInstance, withPrincipal: Pre, qu
     };
     const unsubscribe = queue.events.subscribe(cid, (m) => {
       if (m.type === "changed") void sendSnapshot();
-      else write(formatConversationEvent(m.event));
+      else if (m.type === "deleted") {
+        // the conversation is gone: say so once and end (the client must not reconnect to it)
+        write(formatConversationEvent({ event: "conversation.deleted", data: { conversationId: cid } }));
+        end();
+      } else write(formatConversationEvent(m.event));
     });
     const keepalive = setInterval(() => write(": keepalive\n\n"), 15_000);
     // the stream was authorized by a token that expires: end it then; the client reconnects with a fresh token

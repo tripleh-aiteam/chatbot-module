@@ -1,4 +1,5 @@
 import type { AttachmentRef, Citation, Conversation, Message, PersistenceInfo } from "@triple-h/chatbot/protocol";
+import type { LifecycleStore } from "../lifecycle/types.js";
 import type { QueueStore } from "../queue/types.js";
 import type { KnowledgeStore } from "../rag/types.js";
 
@@ -67,6 +68,8 @@ export interface Storage {
   knowledge: KnowledgeStore;
   /** Server-authoritative message queue (queue/types.ts). */
   queue: QueueStore;
+  /** Export, deletion, clean-up and retention (lifecycle/types.ts; 2.3). */
+  lifecycle: LifecycleStore;
 }
 
 export class NotFoundError extends Error {

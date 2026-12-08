@@ -1,6 +1,6 @@
 {
   "name": "@triple-h/chatbot",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Reusable, project-aware chatbot for Triple H applications: headless client + v2 protocol, React components, legacy 1.x overlay, and a universal browser embed. Browser-safe: no server credentials or server-only dependencies.",
   "type": "module",
   "main": "dist/index.js",

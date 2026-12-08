@@ -10,16 +10,18 @@ import { canRead, type Reader } from "../auth/permissions.js";
 import { terms } from "../embeddings/index.js";
 import { rrf } from "../rag/index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { MemoryLifecycleStore } from "../lifecycle/memory.js";
 import { MemoryQueueStore } from "../queue/memory.js";
 import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
-type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
+export type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
 export class MemoryConversationStore implements ConversationStore {
   readonly persistence = { mode: "memory", durable: false } as const;
   private conversations = new Map<string, MemConversation>();
   private messages = new Map<string, StoredMessage[]>();
   private attachments = new Map<string, StoredAttachment>();
+  private attachmentCreated = new Map<string, number>();
 
   async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
     if (clientRequestId) {
@@ -94,6 +96,7 @@ export class MemoryConversationStore implements ConversationStore {
 
   async saveAttachment(a: StoredAttachment): Promise<void> {
     this.attachments.set(a.id, a);
+    this.attachmentCreated.set(a.id, Date.now());
   }
 
   async getAttachments(owner: Owner, ids: string[]): Promise<StoredAttachment[]> {
@@ -103,6 +106,55 @@ export class MemoryConversationStore implements ConversationStore {
   }
 
   async close(): Promise<void> {}
+
+  // --- synchronous helpers for the memory queue and lifecycle stores (keep their operations atomic) ----------------
+  conversationSync(id: string): MemConversation | undefined {
+    return this.conversations.get(id);
+  }
+
+  conversationsSync(): MemConversation[] {
+    return [...this.conversations.values()];
+  }
+
+  messagesSync(conversationId: string): StoredMessage[] {
+    return this.messages.get(conversationId) ?? [];
+  }
+
+  /** Meaningful activity: the retention clock restarts. */
+  touchSync(conversationId: string, at = new Date().toISOString()): void {
+    const c = this.conversations.get(conversationId);
+    if (c) c.updatedAt = at;
+  }
+
+  purgeSync(conversationId: string): void {
+    this.conversations.delete(conversationId);
+    this.messages.delete(conversationId);
+  }
+
+  attachmentsSync(): (StoredAttachment & { createdAtMs: number })[] {
+    return [...this.attachments.values()].map((a) => ({ ...a, createdAtMs: this.attachmentCreated.get(a.id) ?? 0 }));
+  }
+
+  attachmentSync(id: string): StoredAttachment | undefined {
+    return this.attachments.get(id);
+  }
+
+  deleteAttachmentSync(id: string): void {
+    this.attachments.delete(id);
+    this.attachmentCreated.delete(id);
+  }
+
+  /** Development/test helper: pretend an upload is older. */
+  setAttachmentCreatedSync(id: string, at: number): void {
+    if (this.attachments.has(id)) this.attachmentCreated.set(id, at);
+  }
+
+  hasAttachmentsSync(owner: Owner, ids: string[]): boolean {
+    return ids.every((id) => {
+      const a = this.attachments.get(id);
+      return !!a && a.tenantId === owner.tenantId && a.projectId === owner.projectId && a.userId === owner.subject;
+    });
+  }
 }
 
 interface MemChunk {
@@ -218,7 +270,8 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
 
 export function createMemoryStorage(): Storage {
   const conversations = new MemoryConversationStore();
-  return { conversations, knowledge: new MemoryKnowledgeStore(), queue: new MemoryQueueStore(conversations) };
+  const queue = new MemoryQueueStore(conversations);
+  return { conversations, knowledge: new MemoryKnowledgeStore(), queue, lifecycle: new MemoryLifecycleStore(conversations, queue) };
 }
 
 function owns(c: MemConversation, o: Owner): boolean {

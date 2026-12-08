@@ -46,7 +46,7 @@ interface LocalRun {
   messageId?: string;
   text: string;
   saved: string;
-  reason?: "cancelled" | "lost" | "timeout" | "shutdown";
+  reason?: "cancelled" | "lost" | "deleted" | "timeout" | "shutdown";
   modelCalled: boolean;
   heartbeat?: Promise<void>;
   done?: Promise<void>;
@@ -94,7 +94,15 @@ export class QueueWorker {
     this.timer.unref?.();
     if (this.deps.store.listen) {
       try {
-        this.unlisten = await this.deps.store.listen((cid) => {
+        this.unlisten = await this.deps.store.listen((payload) => {
+          if (payload.startsWith("deleted:")) {
+            // deleted through another process: stop local answers now, end this process's streams
+            const cid = payload.slice(8);
+            this.abortConversation(cid);
+            this.deps.events.deleted(cid);
+            return;
+          }
+          const cid = payload;
           this.deps.events.changed(cid);
           // a Stop issued through another process: check the cancel flag now instead of at the next heartbeat
           for (const r of this.runs.values()) if (r.conversationId === cid) void this.beat(r);
@@ -125,6 +133,14 @@ export class QueueWorker {
   cancelLocal(runId: string): void {
     const r = this.runs.get(runId);
     if (r) this.abort(r, "cancelled");
+  }
+
+  /**
+   * The conversation was deleted: abort its local answers. Nothing they produce can be saved (their run rows are gone,
+   * so every fenced write fails); a model request already sent is not recalled.
+   */
+  abortConversation(conversationId: string): void {
+    for (const r of this.runs.values()) if (r.conversationId === conversationId) this.abort(r, "deleted");
   }
 
   kick(): void {
@@ -284,6 +300,11 @@ export class QueueWorker {
       clearInterval(hb);
       clearTimeout(limit);
       await r.heartbeat;
+    }
+    if (r.reason === "deleted") {
+      // The conversation was deleted while answering: nothing is saved (the fenced writes would fail anyway).
+      log.info({ run: claim.runId }, "queue: conversation deleted while answering; the answer was discarded");
+      return;
     }
     if (!outcome || r.reason === "lost") {
       // Ownership lost (lease expired and the run was recovered elsewhere): this worker must not save anything.

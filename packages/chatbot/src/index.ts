@@ -18,7 +18,7 @@
  *   <ChatbotOverlay config={agentConfig} />
  */
 
-export const MODULE_VERSION = "2.2.0";
+export const MODULE_VERSION = "2.3.0";
 /** v2 protocol backends, plus legacy 1.x `/chatbot/*` backends through ChatbotOverlay. */
 export const COMPATIBLE_BACKEND_VERSIONS = ["2.x", "1.x (legacy ChatbotOverlay only)"];
 

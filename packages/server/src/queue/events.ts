@@ -6,7 +6,7 @@
 import { EventEmitter } from "node:events";
 import type { ConversationEvent } from "@triple-h/chatbot/protocol";
 
-export type BusMessage = { type: "changed" } | { type: "event"; event: ConversationEvent };
+export type BusMessage = { type: "changed" } | { type: "deleted" } | { type: "event"; event: ConversationEvent };
 
 export class QueueEvents {
   private readonly emitter = new EventEmitter();
@@ -17,6 +17,11 @@ export class QueueEvents {
 
   changed(conversationId: string): void {
     this.emitter.emit(conversationId, { type: "changed" } satisfies BusMessage);
+  }
+
+  /** The conversation was deleted: streams end with a conversation.deleted event (also sent for cross-process NOTIFY). */
+  deleted(conversationId: string): void {
+    this.emitter.emit(conversationId, { type: "deleted" } satisfies BusMessage);
   }
 
   event(conversationId: string, event: ConversationEvent): void {

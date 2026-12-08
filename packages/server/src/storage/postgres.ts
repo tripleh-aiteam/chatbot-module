@@ -2,6 +2,7 @@
 import type { Conversation, Message } from "@triple-h/chatbot/protocol";
 import pg from "pg";
 import type { Reader } from "../auth/permissions.js";
+import { PostgresLifecycleStore } from "../lifecycle/postgres.js";
 import { PostgresQueueStore } from "../queue/postgres.js";
 import { rrf } from "../rag/index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
@@ -9,7 +10,7 @@ import { publicAttachment, publicMessage } from "./memory.js";
 import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions";
+export const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions";
 
 export class PostgresConversationStore implements ConversationStore {
   readonly persistence = { mode: "postgres", durable: true } as const;
@@ -114,29 +115,8 @@ export class PostgresConversationStore implements ConversationStore {
     return rows.map(toAttachment);
   }
 
-  private async withAttachments(rows: any[]): Promise<StoredMessage[]> {
-    const ids = [...new Set(rows.flatMap((r) => r.attachment_ids ?? []))];
-    const byId = new Map<string, StoredAttachment>();
-    if (ids.length) {
-      const res = await this.pool.query("SELECT * FROM attachments WHERE id = ANY($1::uuid[])", [ids]);
-      for (const r of res.rows) byId.set(r.id, toAttachment(r));
-    }
-    return rows.map((r) => {
-      const attachments = (r.attachment_ids ?? []).map((id: string) => byId.get(id)).filter(Boolean).map((a: StoredAttachment) => publicAttachment(a));
-      return {
-        id: r.id,
-        conversationId: r.conversation_id,
-        role: r.role,
-        content: r.content,
-        citations: r.citations ?? undefined,
-        attachments: attachments.length ? attachments : undefined,
-        status: r.status,
-        createdAt: new Date(r.created_at).toISOString(),
-        provenance: r.provenance,
-        sourceRefs: r.source_refs ?? [],
-        actions: r.actions ?? undefined,
-      };
-    });
+  private withAttachments(rows: any[]): Promise<StoredMessage[]> {
+    return withAttachments(this.pool, rows);
   }
 
   async close(): Promise<void> {
@@ -295,14 +275,42 @@ export function createPostgresStorage(databaseUrl: string): { storage: Storage; 
     await queue.close();
     await close();
   };
-  return { storage: { conversations, knowledge: new PostgresKnowledgeStore(pool), queue }, pool };
+  return { storage: { conversations, knowledge: new PostgresKnowledgeStore(pool), queue, lifecycle: new PostgresLifecycleStore(pool) }, pool };
+}
+
+type Queryable = Pick<pg.Pool, "query"> | pg.PoolClient;
+
+/** Message rows -> StoredMessage, with their attachments' public metadata (also used by lifecycle/postgres.ts). */
+export async function withAttachments(db: Queryable, rows: any[]): Promise<StoredMessage[]> {
+  const ids = [...new Set(rows.flatMap((r) => r.attachment_ids ?? []))];
+  const byId = new Map<string, StoredAttachment>();
+  if (ids.length) {
+    const res = await db.query("SELECT * FROM attachments WHERE id = ANY($1::uuid[])", [ids]);
+    for (const r of res.rows) byId.set(r.id, toAttachment(r));
+  }
+  return rows.map((r) => {
+    const attachments = (r.attachment_ids ?? []).map((id: string) => byId.get(id)).filter(Boolean).map((a: StoredAttachment) => publicAttachment(a));
+    return {
+      id: r.id,
+      conversationId: r.conversation_id,
+      role: r.role,
+      content: r.content,
+      citations: r.citations ?? undefined,
+      attachments: attachments.length ? attachments : undefined,
+      status: r.status,
+      createdAt: new Date(r.created_at).toISOString(),
+      provenance: r.provenance,
+      sourceRefs: r.source_refs ?? [],
+      actions: r.actions ?? undefined,
+    };
+  });
 }
 
 function toVector(v: number[]): string {
   return `[${v.map((x) => (Number.isFinite(x) ? x : 0)).join(",")}]`;
 }
 
-function toConversation(r: any): Conversation {
+export function toConversation(r: any): Conversation {
   return { id: r.id, projectId: r.project_id, title: r.title, createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString() };
 }
 

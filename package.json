@@ -1,7 +1,7 @@
 {
   "name": "triple-h-chatbot-platform",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Workspace for @triple-h/chatbot (client, React UI, embed), its reference backend and the showcase app.",
   "type": "module",
   "workspaces": [

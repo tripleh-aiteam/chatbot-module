@@ -2,11 +2,11 @@ import { expect, test } from "@playwright/test";
 
 // The local review sections run against the REAL API with fictional users signed by the dev IdP.
 // Needs development keys (`npm run auth:dev-setup`); the Playwright web server runs it with --if-missing.
-const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue"];
+const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle"];
 
 for (const id of SECTIONS) {
   test(`review page: every ${id} check passes against the real API`, async ({ page }) => {
-    const long = id === "queue"; // includes a 30-second sign-in expiry scenario
+    const long = id === "queue" || id === "lifecycle"; // queue: a 30-second sign-in expiry scenario; lifecycle: clean-up retries
     test.setTimeout(long ? 240_000 : 60_000);
     await page.goto(`/review.html#${id}`);
     const section = page.getByTestId(`review-${id}`);
@@ -98,4 +98,44 @@ test("queue UI: a failure offers Retry and Skip; nothing is retried on its own",
   await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(2, { timeout: 20_000 });
   await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
   await expect(panel.getByTestId("chatbot-paused")).toHaveCount(0);
+});
+
+test("lifecycle UI: export downloads a file, delete asks first and clears this tab and another tab", async ({ browser }) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext({ acceptDownloads: true });
+  const open = async () => {
+    const p = await context.newPage();
+    await p.goto("/review.html#lifecycle");
+    const section = p.getByTestId("review-lifecycle");
+    await section.locator("summary").click();
+    return { p, panel: section.getByTestId("chatbot-panel") };
+  };
+  const { p: page, panel } = await open();
+  await panel.getByTestId("chatbot-new-chat").click();
+  await panel.getByTestId("chatbot-input").fill("What are the office hours?");
+  await panel.getByTestId("chatbot-input").press("Enter");
+  await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+
+  await panel.getByTestId("chatbot-conversation-menu").click();
+  const download = page.waitForEvent("download");
+  await panel.getByTestId("chatbot-export-markdown").click();
+  expect((await download).suggestedFilename()).toMatch(/^chatbot-conversation-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.md$/);
+  await expect(panel.getByTestId("chatbot-exported")).toBeVisible();
+
+  const { panel: panel2 } = await open(); // same fictional user, same conversation
+  await expect(panel2.getByTestId("chatbot-turn-user")).toHaveCount(1, { timeout: 15_000 });
+
+  await panel.getByTestId("chatbot-conversation-menu").click();
+  await panel.getByTestId("chatbot-delete-conversation").click();
+  await expect(panel.getByTestId("chatbot-delete-dialog")).toBeVisible();
+  await panel.getByTestId("chatbot-delete-cancel").click();
+  await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(1);
+  await panel.getByTestId("chatbot-conversation-menu").click();
+  await panel.getByTestId("chatbot-delete-conversation").click();
+  await panel.getByTestId("chatbot-delete-confirm").click();
+  await expect(panel.getByTestId("chatbot-deleted")).toHaveAttribute("data-kind", "deleted", { timeout: 15_000 });
+  await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(0);
+  await expect(panel2.getByTestId("chatbot-deleted")).toHaveAttribute("data-kind", "deleted_elsewhere", { timeout: 15_000 });
+  await expect(panel2.getByTestId("chatbot-turn-user")).toHaveCount(0);
+  await context.close();
 });

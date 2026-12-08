@@ -79,6 +79,29 @@ test.describe(`${label} app (installed @triple-h/chatbot/react)`, () => {
     await expect(page.getByTestId("host-panel").getByTestId("chatbot-turn-user")).toHaveCount(3);
   });
 
+  test("export downloads JSON; delete asks first, clears the view, and New chat stays separate", async ({ page }) => {
+    await page.goto(REACT);
+    const panel = page.getByTestId("host-panel");
+    await panel.getByTestId("chatbot-new-chat").click();
+    await ask(panel, "How long is the Lumen kettle warranty?");
+    await expect(lastAnswer(panel)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+    await panel.getByTestId("chatbot-conversation-menu").click();
+    const download = page.waitForEvent("download");
+    await panel.getByTestId("chatbot-export-json").click();
+    const file = await download;
+    expect(file.suggestedFilename()).toMatch(/^chatbot-conversation-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.json$/);
+    await expect(panel.getByTestId("chatbot-exported")).toBeVisible();
+
+    await panel.getByTestId("chatbot-conversation-menu").click();
+    await panel.getByTestId("chatbot-delete-conversation").click();
+    await expect(panel.getByTestId("chatbot-delete-dialog")).toContainText("cannot be undone");
+    await panel.getByTestId("chatbot-delete-confirm").click();
+    await expect(panel.getByTestId("chatbot-deleted")).toHaveAttribute("data-kind", "deleted");
+    await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(0);
+    await page.reload(); // stays gone: no conversation is restored
+    await expect(page.getByTestId("host-panel").getByTestId("chatbot-turn-user")).toHaveCount(0);
+  });
+
   test("actions are buttons; registered navigation and commands run only on click", async ({ page }) => {
     await page.goto(REACT);
     const panel = page.getByTestId("host-panel");

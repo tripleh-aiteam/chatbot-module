@@ -1,5 +1,5 @@
 /**
- * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue.
+ * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue, #lifecycle.
  *
  * Every check calls the REAL chatbot API. Identities are FICTIONAL users whose tokens are signed by the local
  * development identity provider (scripts/dev-idp.mjs, keys from `npm run auth:dev-setup`). Choosing a user here does
@@ -699,6 +699,135 @@ const QUEUE: Check[] = [
   },
 ];
 
+// ------------------------------------------------------------------------------------------- conversation lifecycle (2.3)
+const LP = "review-lifecycle";
+const lc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: LP, getToken: () => token(user) });
+/** Development-only controls (the API registers them only with CHATBOT_ENV=development and devLifecycleControls). */
+async function dev(path: string, body?: unknown, user: User = "alice"): Promise<Raw> {
+  return raw(`/v1/projects/${LP}/dev/lifecycle${path}`, { method: body === undefined ? "GET" : "POST", body: body ?? undefined, auth: `Bearer ${await token(user)}` });
+}
+async function lcConversation(c: ChatClient, messages: string[]): Promise<string> {
+  const cid = (await c.createConversation(`Lifecycle review ${RUN}`)).id;
+  for (const m of messages) await c.submit(cid, { message: m });
+  return cid;
+}
+
+const LIFECYCLE: Check[] = [
+  {
+    id: "lc-export",
+    title: "Export JSON and Markdown",
+    expect: "JSON has the messages, statuses and notices (files not included, actions inert, export ≠ model input) and no tokens or storage paths; Markdown is a readable transcript; filenames are safe; Bob gets 404",
+    run: async () => {
+      const c = lc();
+      const cid = await lcConversation(c, ["What are the office hours?"]);
+      await settled(c, cid);
+      const json = await c.exportConversation(cid, "json");
+      const md = await c.exportConversation(cid, "markdown");
+      const doc = JSON.parse(json.text);
+      const shape = doc.format === "triple-h-chatbot.conversation-export" && doc.messages.length === 2 && doc.messages.every((m: { status: string }) => m.status === "complete");
+      const notices = /not included/.test(doc.notices.attachments) && /inert|not run/i.test(doc.notices.actions) && /does not make/i.test(doc.notices.modelInput);
+      const clean = !/Bearer|storageKey|extractedText|eyJ[A-Za-z0-9_-]{10,}/.test(json.text + md.text);
+      const names = /^chatbot-conversation-\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.json$/.test(json.filename) && /\.md$/.test(md.filename);
+      const bob = await codeOf(lc("bob").exportConversation(cid, "json"));
+      return ok(shape && notices && clean && names && md.text.includes("office hours") && bob.startsWith("404"), `shape=${shape} notices=${notices} no secrets=${clean} names=${json.filename}, ${md.filename}; Bob=${bob}`);
+    },
+  },
+  {
+    id: "lc-delete-queued",
+    title: "Delete a conversation with queued messages",
+    expect: "the running answer is stopped, the two waiting messages are never answered; messages, queue and export are 404 at once; repeating is safe; Bob's delete is 404",
+    run: async () => {
+      const c = lc();
+      const cid = await lcConversation(c, ["[slow] long answer", "waiting one", "waiting two"]);
+      await until(async () => (await c.queue(cid)).active, "the first answer to start");
+      const bob = await codeOf(lc("bob").deleteConversation(cid));
+      const r = await c.deleteConversation(cid);
+      const again = await c.deleteConversation(cid);
+      await sleep(1500);
+      const after = [await codeOf(c.messages(cid)), await codeOf(c.queue(cid)), await codeOf(c.exportConversation(cid))];
+      return ok(
+        bob.startsWith("404") && r.deleted && !r.alreadyDeleted && r.stoppedAnswers === 1 && again.alreadyDeleted && after.every((x) => x.startsWith("404")),
+        `Bob=${bob}; delete=${JSON.stringify(r)}; repeat alreadyDeleted=${again.alreadyDeleted}; afterwards=${after.join(", ")}`,
+      );
+    },
+  },
+  {
+    id: "lc-delete-generating",
+    title: "Delete while an answer is being generated",
+    expect: "a watching tab receives conversation.deleted and stops (no reconnect); the late worker cannot write the answer back (still 404 after the answer would have finished)",
+    run: async () => {
+      const c = lc();
+      const cid = await lcConversation(c, ["[slow] generating now"]);
+      const events: string[] = [];
+      let status = "";
+      const w = c.watch(cid, { onEvent: (e) => events.push(e.event), onStatus: (s) => (status = s) });
+      try {
+        await until(async () => events.includes("run.started") || (await c.queue(cid)).active, "the answer to start");
+        await c.deleteConversation(cid);
+        await until(async () => events.includes("conversation.deleted") && status === "closed", "the stream to end");
+        await sleep(4000); // longer than the [slow] answer
+        const late = await codeOf(c.messages(cid));
+        return ok(late.startsWith("404"), `events=${events.slice(-3).join(",")}; stream=${status}; messages afterwards=${late}`);
+      } finally {
+        w.close();
+      }
+    },
+  },
+  {
+    id: "lc-cleanup",
+    title: "File clean-up fails, is retried, and recovers",
+    expect: "with two simulated file-deletion failures the job stays pending with error code EBUSY (no text recorded); retries finish it; the conversation was gone at once all along",
+    run: async () => {
+      const c = lc();
+      const att = await c.uploadAttachment(new Blob([`Fictional lifecycle note ${RUN}`], { type: "text/plain" }), `lifecycle-${RUN}.txt`);
+      const cid = (await c.createConversation(`Lifecycle cleanup ${RUN}`)).id;
+      await c.submit(cid, { message: "Here is a note", attachmentIds: [att.id] });
+      await settled(c, cid);
+      const before = (await dev("")).body;
+      await dev("/cleanup-faults", { failNext: 2 });
+      await c.deleteConversation(cid);
+      const gone = await codeOf(c.messages(cid));
+      const failing = await until(async () => {
+        const s = (await dev("")).body;
+        return s.cleanup.failing > 0 && s.cleanup.lastErrorCode === "EBUSY" && s;
+      }, "the first clean-up attempt to fail");
+      let s = failing;
+      for (let i = 0; i < 5 && s.cleanup.pending > 0; i++) s = (await dev("/cleanup/run", { retryNow: true })).body;
+      return ok(
+        gone.startsWith("404") && s.cleanup.pending === 0 && s.cleanup.done > before.cleanup.done && s.faults.injected >= before.faults.injected + 2,
+        `deleted=${gone}; while failing: pending=${failing.cleanup.pending} code=${failing.cleanup.lastErrorCode}; finally pending=${s.cleanup.pending} done=${s.cleanup.done}; injected failures=${s.faults.injected - before.faults.injected}`,
+      );
+    },
+  },
+  {
+    id: "lc-retention",
+    title: "Retention: dry run, then explicit apply",
+    expect: "a conversation back-dated 40 days is counted by the dry run but NOT deleted until activated; a wrong confirmation count is refused (409); after activation the run deletes it and leaves a recent one alone",
+    run: async () => {
+      const c = lc();
+      await dev("/retention/deactivate", {});
+      const old = await lcConversation(c, ["An old fictional question"]);
+      await settled(c, old);
+      const recent = await lcConversation(c, ["A recent fictional question"]);
+      await settled(c, recent);
+      await dev("/backdate", { conversationId: old, days: 40 });
+      const plan = (await dev("")).body.plan;
+      const dry = (await dev("/retention/run", {})).body;
+      const stillThere = (await codeOf(c.messages(old))) === "ok";
+      const wrong = await dev("/retention/activate", { confirm: plan.total + 1 });
+      const act = await dev("/retention/activate", { confirm: plan.total });
+      const run = (await dev("/retention/run", {})).body;
+      const oldGone = await codeOf(c.messages(old));
+      const recentKept = (await codeOf(c.messages(recent))) === "ok";
+      await dev("/retention/deactivate", {}); // leave the review server in the safe state
+      return ok(
+        plan.status === "not_activated" && plan.counts.conversations >= 1 && dry.sweep.status === "not_activated" && stillThere && wrong.status === 409 && act.status === 200 && run.sweep.conversationsDeleted >= 1 && oldGone.startsWith("404") && recentKept,
+        `dry run: status=${plan.status} would delete ${plan.counts.conversations} conversation(s), total ${plan.total}; run before activation=${dry.sweep.status}, old kept=${stillThere}; wrong count=${wrong.status} ${wrong.body?.error?.code ?? ""}; activate=${act.status}; run deleted=${run.sweep.conversationsDeleted}; old=${oldGone}; recent kept=${recentKept}`,
+      );
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -723,6 +852,19 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
     ),
     checks: QUEUE,
     chat: { project: QP, persist: true },
+  },
+  {
+    id: "lifecycle",
+    title: "7. Export, deletion and retention",
+    intro: (
+      <>
+        Project <code>review-lifecycle</code>, fictional data only. Export and delete are the real API. <strong>Development-only controls</strong> (simulated file clean-up failures,
+        back-dating a conversation, retention activate/run) exist only when the API runs with <code>CHATBOT_ENV=development</code>; production refuses them at start-up. Deleting
+        cannot recall text already sent to a model provider.
+      </>
+    ),
+    checks: LIFECYCLE,
+    chat: { project: LP, persist: true },
   },
 ];
 
@@ -825,7 +967,7 @@ function TryIt({ project, section, persist = false }: { project: string; section
         persistConversation={persist}
         style={{ height: 420 }}
       />
-      {persist && <QueueSteps />}
+      {persist && (section === "lifecycle" ? <LifecycleSteps /> : <QueueSteps />)}
     </details>
   );
 }
@@ -867,6 +1009,40 @@ function QueueSteps() {
   );
 }
 
+/** Manual steps for the lifecycle section. */
+function LifecycleSteps() {
+  return (
+    <ol data-testid="lifecycle-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        <strong>Export:</strong> send a message, open <em>Conversation ▾</em>, choose <em>Export (JSON)</em> and <em>Export (Markdown)</em>. Two files download
+        (<code>chatbot-conversation-DATE-xxxxxxxx.json/.md</code>); the menu says file contents are not included. Expected: the JSON has your messages, the Markdown reads as a
+        transcript.
+      </li>
+      <li>
+        <strong>Delete with queued messages:</strong> send <code>[slow] long</code>, then <code>two</code> and <code>three</code>. Open the menu, <em>Delete conversation…</em>,
+        confirm. Expected: the dialog warns it cannot be undone; after confirming the chat is empty with &ldquo;Conversation deleted&rdquo;; <code>two</code> and{" "}
+        <code>three</code> are never answered.
+      </li>
+      <li>
+        <strong>Delete during generation, second tab:</strong> open this page in a second tab with the same user, send <code>[hold] wait</code> in one tab and delete it from the
+        other. Expected: both tabs clear; the other one says it was deleted elsewhere; neither reconnects or brings the answer back.
+      </li>
+      <li>
+        <strong>New chat ≠ Delete:</strong> <em>New chat</em> starts an empty conversation and keeps the old one (it is still exportable via the API); only <em>Delete
+        conversation…</em> removes it.
+      </li>
+      <li>
+        <strong>Clean-up failure and recovery:</strong> run the &ldquo;File clean-up fails&rdquo; check. Expected: it shows the job pending with code EBUSY, then 0 pending after
+        retries.
+      </li>
+      <li>
+        <strong>Retention:</strong> run the &ldquo;Retention&rdquo; check. Expected: the dry run counts the back-dated conversation, nothing is deleted before activation, a wrong
+        count is refused, and after activation only the old conversation is gone. The check deactivates retention again at the end.
+      </li>
+    </ol>
+  );
+}
+
 function Review() {
   const [idp, setIdp] = useState<"checking" | "up" | "down">("checking");
   useEffect(() => {
@@ -877,7 +1053,7 @@ function Review() {
   }, []);
   return (
     <main style={{ maxWidth: 1100, margin: "0 auto", padding: 20, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", color: "#1A1D23" }}>
-      <h1 style={{ marginBottom: 4 }}>2.2 security and queue review</h1>
+      <h1 style={{ marginBottom: 4 }}>2.3 security, queue and data lifecycle review</h1>
       <p style={{ marginTop: 0 }}>
         <strong>Local development page.</strong> Users are fictional. Sign-in tokens are real JWTs signed by the local development identity provider and verified by the
         real API. Upstream search in section 5 is a <strong>FAKE</strong> service.

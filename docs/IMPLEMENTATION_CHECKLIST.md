@@ -1,4 +1,4 @@
-# Implementation checklist — 2.2.0
+# Implementation checklist — 2.3.0
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
@@ -9,10 +9,17 @@ Agent or any other) is connected; each one is a separate, future integration tas
 
 **Status key:** ✅ done and checked · ⚠️ done with a stated limit · ⏳ not done.
 
-**Verification levels** (never merged into one claim):
-- **[example]** adapter contract verified with an example service shipped in this repository (dev IdP, FAKE upstream,
-  example FastAPI service, in-test gateways, local Ollama models);
-- **[real app]** verified against a real consuming application. **No row has this level yet.**
+**Capability labels** (each claim names one; they are never merged):
+
+| Label | Meaning |
+|---|---|
+| **[Adapter-tested]** | The adapter contract is tested against a fake or example service shipped in this repository (in-test gateways, FAKE upstream, example FastAPI service, dev IdP). No real external service was called. |
+| **[Real-local-model-tested]** | A real model running locally (Ollama) was called by `npm run test:live`. |
+| **[Real-cloud-provider-tested]** | A real hosted model provider was called. **No row has this label: no cloud provider has been called by this module's tests.** |
+| **[External-consumer-tested]** | Installed from the packed tarballs into fictional apps outside the repository and checked there (`npm run external:check`). |
+| **Not tested** | Implemented or documented, but no automated test exercises it. |
+
+**[real app]**, verification against a real consuming application, is a separate future level. **No row has it.**
 
 **Commands used as evidence:**
 - `npm run verify`, which runs:
@@ -35,7 +42,7 @@ Agent or any other) is connected; each one is a separate, future integration tas
 | 3 | React components | `src/react/{useChat,ChatPanel,ChatWidget}` | `ChatPanel.test.tsx`; e2e conversation tests | ✅ |
 | 4 | Universal browser embed | `src/embed/index.tsx`, `vite.embed.config.ts` → `dist/embed/chatbot-embed.js` | e2e "the universal embed works on a plain HTML page" | ✅ |
 | 5 | Node/Fastify reference backend | `packages/server/src/app.ts`, `chat-service.ts` | `app.test.ts` | ✅ |
-| 6 | Provider adapters | `packages/server/src/providers/*` | `units.test.ts` (mock); `http-adapters.test.ts` (legacy-talk, json, sse-text, openai-compatible) | ⚠️ Ollama is covered by code review only; no live model was called |
+| 6 | Provider adapters | `packages/server/src/providers/*` | `units.test.ts` (mock); `http-adapters.test.ts` (legacy-talk, json, sse-text, openai-compatible) | ✅ mock, legacy-talk, json, sse-text, openai-compatible **[Adapter-tested]** (fake gateways); `ollama` **[Real-local-model-tested]** (row 62); cloud providers: **none tested** |
 | 7 | RAG and storage adapters behind interfaces | `src/rag`, `src/storage`, `src/embeddings` | `units.test.ts` "finds the right document…"; `postgres.test.ts` "pgvector + full-text search…" | ⚠️ exact search, no ANN index yet |
 | 8 | PostgreSQL + pgvector, migrations | `src/db/migrations/001_init.sql`, `src/db/migrator.ts`, `docker-compose.yml` | `postgres.test.ts` "migrations are idempotent" | ✅ |
 | 9 | Local-disk attachments behind an interface | `src/attachments/index.ts` | `units.test.ts` "keeps files inside the storage root…"; `app.test.ts` attachment tests | ✅ |
@@ -45,7 +52,7 @@ Agent or any other) is connected; each one is a separate, future integration tas
 
 | # | Requirement | Where | Evidence | |
 |---|---|---|---|---|
-| 11 | HTTP adapters for existing FastAPI backends | `providers/http-backend.ts`, `rag/index.ts` `HttpRetriever`, `examples/fastapi-adapter/main.py` | `http-adapters.test.ts` (fake upstream); `example-fastapi.test.ts` | ✅ [example]; no [real app] yet (future, per application) |
+| 11 | HTTP adapters for existing FastAPI backends | `providers/http-backend.ts`, `rag/index.ts` `HttpRetriever`, `examples/fastapi-adapter/main.py` | `http-adapters.test.ts` (fake upstream); `example-fastapi.test.ts` | ✅ [Adapter-tested]; no [real app] yet (future, per application) |
 | 12 | Standard backend | the reference server with `builtin` RAG | `app.test.ts`, `postgres.test.ts` | ✅ |
 | 13 | Headless client | `ChatClient`, `examples/headless-node.mjs` | `client.test.ts`; e2e headless test | ✅ |
 | 14 | Project-aware: one server, many projects | `projects.json`, `projects.ts` | `app.test.ts` "continues a conversation… hides it from other users"; e2e "per-project knowledge…" | ✅ |
@@ -97,7 +104,7 @@ All test files are under `packages/server/test` unless the path says otherwise.
 | 38 | Same source id cannot overwrite another owner's document | namespace + `documents_source_identity` | `permissions.test.ts`; review `#documents` | ✅ |
 | 39 | Filter before top-k for vector, keyword and RRF; citations and previews; re-check on open | `storage/postgres.ts` `readableSql`, `storage/memory.ts` | `permissions.test.ts` store parity (memory and PostgreSQL); recorded provider payloads | ✅ |
 | 40 | History after revocation or deletion | `chat-service.ts` `modelHistory`, provenance | `history.test.ts`; review `#revocation` | ✅ |
-| 41 | HTTP adapter delegation (signed assertion, fail closed) and a FastAPI example | `auth/assertion.ts`, `HttpRetriever`, `examples/fastapi-adapter/main.py` | `adapter-identity.test.ts` (FAKE upstream); review `#adapter`; `example-fastapi.test.ts` runs the example service against real server-signed assertions | ✅ [example]; no [real app] yet |
+| 41 | HTTP adapter delegation (signed assertion, fail closed) and a FastAPI example | `auth/assertion.ts`, `HttpRetriever`, `examples/fastapi-adapter/main.py` | `adapter-identity.test.ts` (FAKE upstream); review `#adapter`; `example-fastapi.test.ts` runs the example service against real server-signed assertions | ✅ [Adapter-tested]; no [real app] yet |
 | 42 | Versioned migration, tested on existing records; classification path | `db/migrations/002_identity_permissions.sql`, `db/classify.ts` | `postgres.test.ts` migration 002 test | ✅ |
 | 43 | Client message queue (type while an answer streams) | replaced in 2.2 by the server queue (44–58) | — | ✅ |
 
@@ -130,10 +137,10 @@ Server tests are in `packages/server/test/queue.test.ts` and run against both st
 |---|---|---|---|---|
 | 59 | No consuming application's routes, identity, schema or business rules in shared code; fictional demo projects | `projects.json` (`example-workspace`, `example-docs`, `example-records`, `example-meetings`), `fixtures/demo-documents.ts`, `examples/projects.adapters.example.json` | `units.test.ts`; e2e project switch; `grep` for application names in `packages/` (only a migration-002 test fixture keeps old ids) | ✅ |
 | 60 | Consumer contract documented (registration, identity, knowledge, provider, storage, actions, pages) | `docs/CONSUMER_CONTRACT.md`, SECURITY.md §4 | review of the document | ✅ |
-| 61 | Generic HTTP search + answer adapters against a labelled example service, with per-user permissions | `examples/fastapi-adapter/main.py` | `npm run test:examples` (3 tests: answers as the verified user; Alice/Bob/other tenant see different documents; 401 without an assertion) | ✅ [example] |
-| 62 | Real local LLM and embedding models inside the module | `providers/ollama.ts`, `embeddings` `OllamaEmbedder` | `npm run test:live` (embedding ordering; two queued questions answered in order with citations from the built-in store) with `gemma3:4b` and `qwen3.5` + `bge-m3` | ✅ [example] |
+| 61 | Generic HTTP search + answer adapters against a labelled example service, with per-user permissions | `examples/fastapi-adapter/main.py` | `npm run test:examples` (3 tests: answers as the verified user; Alice/Bob/other tenant see different documents; 401 without an assertion) | ✅ [Adapter-tested] |
+| 62 | Real local LLM and embedding models inside the module | `providers/ollama.ts`, `embeddings` `OllamaEmbedder` | `npm run test:live` (embedding ordering; two queued questions answered in order with citations from the built-in store) with `gemma3:4b` and `qwen3.5` + `bge-m3` | ✅ [Real-local-model-tested] |
 | 63 | Answer actions (navigation, tools) are stored with the answer and survive reload; run only on click | `db/migrations/004_message_actions.sql`, `Message.actions`, `visibleMessages` re-sanitizes | `app.test.ts` "actions in history (2.2)"; `ChatPanel.test.tsx` "actions run only on click…" (`onAction`, `commands`, unknown command ignored) | ✅ |
-| 64 | Reuse shown through React, non-React embed and headless examples | `apps/showcase`, `examples/embed.html`, `examples/headless-*.mjs` | e2e suite; headless example runs | ✅ [example] |
+| 64 | Reuse shown through React, non-React embed and headless examples | `apps/showcase`, `examples/embed.html`, `examples/headless-*.mjs` | e2e suite; headless example runs | ✅ |
 
 
 ## 2.2.0: installable packages and external consumers
@@ -141,13 +148,40 @@ Server tests are in `packages/server/test/queue.test.ts` and run against both st
 | # | Requirement | Where | Evidence | Status |
 |---|---|---|---|---|
 | 65 | Tarballs from `npm pack`; contents inspected (export targets and declarations exist; no tests, keys, env files, logs, data, source maps; no workspace paths; only declared imports; browser package free of server code and Node built-ins; React only a peer) | `scripts/pack-check.mjs`, both `package.json` files (`files`, `exports`, `bin`, `engines`, clean builds) | `npm run pack:check` | ✅ |
-| 66 | Reference backend installable and runnable outside the repository | `packages/server/src/cli.ts` (`chatbot-server start/migrate/seed/classify`), `config.ts` (paths from the current directory or `CHATBOT_BASE_DIR`), `projects.example.json`, package README | `npm run external:check`: installed backend migrates an isolated database and serves in `CHATBOT_ENV=production` | ✅ [example] |
-| 67 | External React app (React 19 and React 18) installs only the tarball; panel + widget, custom theme, authenticated streaming, citations, Stop/Resume, queue order, reload, registered actions | `examples/consumers/react-app`, `e2e-external/external.spec.ts` | `npm run external:check` (TypeScript strict with `skipLibCheck: false`; exactly one React copy) | ✅ [example] |
-| 68 | External plain HTML page loads the distributed embed; token callback; open/close; registered actions; unmount; hostile host CSS does not break the widget | `examples/consumers/html-app`, embed `:host{all:initial}` reset | `npm run external:check` | ✅ [example] |
-| 69 | External headless Node client: sign-in, submit, live events, queue states, Stop/Resume, remove, idempotency, 401/403 errors; types resolve under NodeNext | `examples/consumers/headless` | `npm run external:check` (14 checks) | ✅ [example] |
+| 66 | Reference backend installable and runnable outside the repository | `packages/server/src/cli.ts` (`chatbot-server start/migrate/seed/classify`), `config.ts` (paths from the current directory or `CHATBOT_BASE_DIR`), `projects.example.json`, package README | `npm run external:check`: installed backend migrates an isolated database and serves in `CHATBOT_ENV=production` | ✅ [External-consumer-tested] |
+| 67 | External React app (React 19 and React 18) installs only the tarball; panel + widget, custom theme, authenticated streaming, citations, Stop/Resume, queue order, reload, registered actions | `examples/consumers/react-app`, `e2e-external/external.spec.ts` | `npm run external:check` (TypeScript strict with `skipLibCheck: false`; exactly one React copy) | ✅ [External-consumer-tested] |
+| 68 | External plain HTML page loads the distributed embed; token callback; open/close; registered actions; unmount; hostile host CSS does not break the widget | `examples/consumers/html-app`, embed `:host{all:initial}` reset | `npm run external:check` | ✅ [External-consumer-tested] |
+| 69 | External headless Node client: sign-in, submit, live events, queue states, Stop/Resume, remove, idempotency, 401/403 errors; types resolve under NodeNext | `examples/consumers/headless` | `npm run external:check` (23 checks; export and delete added in 2.3) | ✅ [External-consumer-tested] |
 | 70 | Accurate quickstart (backend, identity, React, HTML, headless, troubleshooting) | `docs/QUICKSTART.md`, package READMEs | followed by `external:check` | ✅ |
 | 71 | Registry publication | `docs/PUBLISHING.md` (licence, registry, scope ownership, process) | — | ⏳ separate owner decision; packages stay `private` |
 | 72 | Tested environments beyond Node 24 / Chrome / Windows | — | — | ⏳ Node 20, Firefox, Safari, Linux/macOS not tested yet |
+
+## 2.3.0: conversation data lifecycle
+
+Semantics: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md). Server tests run in memory **and** PostgreSQL mode (isolated
+database `chatbot_lifecycle_test`, fictional data).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 73 | Data inventory: conversation-owned, shared, independently retained | DATA_LIFECYCLE §1 | review of the document against the migrations | ✅ |
+| 74 | Authenticated export, JSON (complete) and Markdown (transcript): metadata, statuses, timestamps, citations, attachment metadata, inert recorded actions, unanswered submissions | `lifecycle/export.ts`, `lifecycle/routes.ts`, protocol `ConversationExport` | `lifecycle.test.ts` "exports JSON and Markdown…", "exports unanswered submissions…" | ✅ |
+| 75 | No tokens, keys, storage paths, extracted file text or inaccessible excerpts; visible-history policy kept; export ≠ model input | `buildExport`, `visibleMessages`, `EXPORT_NOTICES` | same tests (forbidden strings; `available: false` without snippet) | ✅ |
+| 76 | Safe file names, download headers, bounded size | `exportFilename`, routes (`content-disposition`, `no-store`, `nosniff`), `413 export_too_large` | same tests; `client.test.ts` ignores unsafe `content-disposition` names | ✅ |
+| 77 | Owner-only delete; other users and tenants get the same `404` before and after | `LifecycleService.delete` | "deletes messages…" (Bob); "development-only lifecycle controls…" (other tenant, identical body before and after) | ✅ |
+| 78 | Immediately unavailable; queued items never start; running answer stopped; late workers cannot restore | `lifecycle/postgres.ts` `purge`, `QueueWorker.abortConversation`, fenced queue writes | "deleting a conversation with queued messages…", "a late worker cannot write after deletion" | ✅ |
+| 79 | Conversation-owned attachments deleted; shared ones and knowledge kept; ownership from stored links only | `unusedElsewhere`, `FOR KEY SHARE` while linking | "deletes messages… keeps shared attachments, unlinked uploads and knowledge"; "delete racing attachment linking" | ✅ |
+| 80 | Transaction-backed outbox for files; idempotent retries with backoff; failures record only an error code | `cleanup_jobs`, `CleanupWorker` | "file clean-up survives failures" (the DB row is checked for text and paths) | ✅ |
+| 81 | Races: delete vs completion, claim, attachment linking, reconnect/export; concurrent deletes | — | the race tests in `lifecycle.test.ts` (both modes) | ✅ |
+| 82 | Retention per project, explicit `enabled`; age from last meaningful activity (reads, polls, exports do not extend it) | `validateRetention`; activity bumps in both queue stores | "retention: dry run is exact at the boundary…"; "activity: submitting is activity…" | ✅ |
+| 83 | Same deletion path; bounded active-run grace; bounded batches; dry run; observable runs | `RetentionService.sweep`, `retention_runs` | "…answering conversation is deferred…"; "…sweeps are bounded batches" | ✅ |
+| 84 | Policy changes never delete silently: activation confirmed with the dry-run total | `retention_activations` (policy hash), `--confirm` | `count_mismatch` and `policy_changed` assertions | ✅ |
+| 85 | Multi-process coordination for retention and clean-up | advisory lock; `SKIP LOCKED` leases | "two server processes sweep and clean up concurrently" (PostgreSQL) | ✅ |
+| 86 | Unlinked-upload expiry, separate from conversations | `expireUnattachedUploads` | "retention: unlinked uploads expire separately" | ✅ |
+| 87 | Deletion ledger without content; restore that prevents resurrection | `conversation_deletions`, `deletions export/reapply` | "restore: conversations brought back by an older backup are deleted again" (PostgreSQL); "reapplying the ledger is idempotent" | ⚠️ tested at the database level; not with a real `pg_dump` backup |
+| 88 | Documented schedule and operator commands | `RetentionScheduler`, `readLifecycleEnv`, `lifecycle/cli.ts` | "lifecycle schedule from the environment"; the CLI itself is **Not tested** by an automated test | ⚠️ |
+| 89 | Client and UI: Export JSON/Markdown, Delete with confirmation, en/ko, busy/disabled states, other tabs cleared, no reconnect, New chat distinct | `ChatClient`, `useChat`, `ChatPanel`, embed options | `ChatPanel.test.tsx`, `client.test.ts`, e2e "lifecycle UI", external React 18/19 and headless | ✅ [External-consumer-tested] |
+| 90 | Local review `#lifecycle`: export, delete with queue, delete during generation, clean-up failure and recovery, retention dry run and apply; dev controls refused in production | `apps/showcase/src/review.tsx`, `review-lifecycle`, `devLifecycleControls` | e2e "every lifecycle check passes"; production refusal test | ✅ |
+| 91 | Logs, backups and provider retention documented as outside deletion; no legal-certification claim | DATA_LIFECYCLE §6, §10 | review of the document | ✅ |
 
 ## Product backlog against the original requirements
 
@@ -159,25 +193,25 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 | Installability and onboarding | partial | Tarballs, `chatbot-server` CLI, QUICKSTART, external React/HTML/headless check (rows 65–70) | Registry publication (decision), container image, more tested platforms |
 | Flexible layouts, theme and component customization | partial | Panel and widget (position, width, height, responsive `min()` sizing), `theme` (colour, radius, font), `style`/`className`, `headerExtra`, en/ko | Custom message renderers or slots, dark mode tokens, full CSS-variable theming |
 | Markdown, code blocks, copy, edit, retry | partial | Plain text with line breaks; edit and remove **queued** messages; Retry/Skip for failed answers | Markdown and code-block rendering, copy button, editing a **sent** message |
-| Local and cloud providers | verified | `ollama` (live test), `openai-compatible` and `http` adapters (tests with fake gateways), `mock` | Native Anthropic/Gemini adapters (reachable through OpenAI-compatible gateways) |
+| Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible` and `http` **[Adapter-tested]** with fake gateways; `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row); native Anthropic/Gemini adapters |
 | Eligible fallback, cooldown, retries, deadlines, budgets | partial | Run deadline (`maxRunMs`), upstream timeouts, lease recovery, explicit Retry, client transport retries for submit, per-project rate limit, `maxActivePerOwner`, queue limit | Provider fallback chain with eligibility and cooldown, token or cost budgets per user/project |
 | RAG evidence, token budgeting, citations, evaluation | partial | Permission filter before ranking, vector + keyword (RRF), chunking, `topK`, numbered citations with revocation handling, history count limit, live test with a real embedder | Token budget for context, evidence completeness checks, a retrieval evaluation set and metrics |
 | PDF / Office extraction and images | missing | Text-like files are read; PDF and images are accepted and stored | PDF and Office text extraction, image understanding (vision models), antivirus hook |
 | Voice, transcription, speech | missing in v2 | Legacy 1.x `ChatbotOverlay` only | v2 voice input and speech output |
 | Menu registry, navigation, authorized tools | partial | `navigate` and `ui_command` actions, sanitized, stored, run only on click through the host's `onAction` / registered `commands` (verified externally) | A declared menu registry per project, server-side authorization of tool calls, tools with server effects |
-| Conversation export, deletion, retention | missing | Document deletion; queue item removal | Delete and export a conversation or a user's data, retention per project, attachment clean-up |
+| Conversation export, deletion, retention | verified | Export JSON/Markdown, owner deletion, file clean-up outbox, opt-in retention with activation, deletion ledger (rows 73–91) | Export or delete **all** of one user's data in one request; admin deletion; secure erase |
 | Multi-server operation | partial | Queue claims, leases and fencing are safe across processes (PostgreSQL) | Shared rate limiter and JWKS cache, live tokens across processes (tabs elsewhere see text each ~1.5 s) |
-| Monitoring, backup, restoration | partial | `/v1/health`, structured logs, durable PostgreSQL storage | Metrics, alerts, documented and tested backup and restore for the chatbot database and attachments |
+| Monitoring, backup, restoration | partial | `/v1/health`, structured logs, durable PostgreSQL storage, retention run records, deletion-ledger re-apply after a restore | Metrics, alerts, a tested end-to-end backup and restore (`pg_dump` + files) |
 | Search at scale (ANN / HNSW) | optional until measured | Exact search | Add only with collection-size and latency evidence |
 | GraphRAG, autonomous agents | optional | — | Not required |
 
 ## Next stage, inside chatbot-module (prioritized)
 
 **P1**
-1. **Data lifecycle:** delete and export a conversation and a user's data, retention per project, attachment clean-up.
-2. **Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.
-3. **Multiple instances:** a shared rate limiter and JWKS cache, live tokens across processes.
-4. **Backup and restore** of the chatbot database and attachments, documented and tested; basic metrics.
+1. **Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.
+2. **Multiple instances:** a shared rate limiter and JWKS cache, live tokens across processes.
+3. **Backup and restore** end to end (`pg_dump` + attachment files + ledger re-apply); basic metrics.
+4. **User-level data requests:** export or delete all of one user's conversations at once; admin deletion.
 
 **P2**
 5. **Attachments:** PDF and Office text extraction, images for vision-capable models, antivirus hook.

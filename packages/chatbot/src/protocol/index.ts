@@ -31,6 +31,10 @@
  *   POST   …/conversations/:cid/queue/items/:itemId/retry | skip -> QueueSnapshot
  *   GET    …/conversations/:cid/events                     -> text/event-stream of ConversationEvent
  *
+ * Conversation data lifecycle (2.3; see docs/DATA_LIFECYCLE.md):
+ *   GET    …/conversations/:cid/export?format=json|markdown -> a download (ConversationExport as JSON, or Markdown)
+ *   DELETE …/conversations/:cid                             -> ConversationDeleteResponse (owner only; 404 otherwise)
+ *
  * Authentication: verified projects need `Authorization: Bearer <short-lived user token>` (or a trusted backend's
  * delegation). `x-chatbot-user` is only read by projects in explicit demo mode. See docs/SECURITY.md.
  */
@@ -304,7 +308,79 @@ export type ConversationEvent =
   | { event: "run.action"; data: { runId: string; messageId: string; action: ChatAction } }
   | { event: "run.finished"; data: { runId: string; itemId: string; messageId: string; state: QueueItemState } }
   /** The token that opened this stream expired: reconnect with a new one. */
-  | { event: "auth_expired"; data: Record<string, never> };
+  | { event: "auth_expired"; data: Record<string, never> }
+  /** The conversation was deleted (in this or another tab, or by retention). The stream ends; do not reconnect. 2.3+. */
+  | { event: "conversation.deleted"; data: { conversationId: string } };
+
+// --- conversation data lifecycle (2.3) -----------------------------------------------------------------------------------
+
+export type ExportFormat = "json" | "markdown";
+export const EXPORT_FORMAT_ID = "triple-h-chatbot.conversation-export" as const;
+
+/** An attachment as exported: metadata only. File contents are never part of an export. */
+export interface ExportedAttachment {
+  id: string;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  contentIncluded: false;
+}
+
+/**
+ * A citation as exported. `available: false` means the caller can no longer open the source: its excerpt is removed
+ * (the same rule as GET …/messages). Excerpts are never added beyond what the citation itself showed.
+ */
+export interface ExportedCitation {
+  index: number;
+  title: string;
+  sourceId: string;
+  url?: string;
+  snippet?: string;
+  available: boolean;
+}
+
+export interface ExportedMessage {
+  id: string;
+  role: Role;
+  /** complete, streaming (being generated when exported), cancelled (stopped), interrupted, error. */
+  status: NonNullable<Message["status"]>;
+  createdAt: string;
+  content: string;
+  citations?: ExportedCitation[];
+  attachments?: ExportedAttachment[];
+  /** Actions that were offered with the answer: INERT history. Importing or viewing an export never runs them. */
+  recordedActions?: { inert: true; action: ChatAction }[];
+  /** Why an answer failed or was interrupted. */
+  error?: { code: string; message: string };
+}
+
+/** GET …/conversations/:cid/export?format=json. Version 1. */
+export interface ConversationExport {
+  format: typeof EXPORT_FORMAT_ID;
+  version: 1;
+  exportedAt: string;
+  /** Plain-language notes about what the export does and does not contain. */
+  notices: { attachments: string; actions: string; citations: string; modelInput: string };
+  conversation: Conversation;
+  queue: { state: ConversationQueueState; pauseReason?: QueuePauseReason };
+  messages: ExportedMessage[];
+  /** Messages that were submitted but never answered: still waiting, or removed/cleared before they ran. */
+  unansweredSubmissions: { position: number; state: QueueItemState; content: string; attachments: ExportedAttachment[]; createdAt: string; error?: { code: string; message: string } }[];
+}
+
+/** DELETE …/conversations/:cid. */
+export interface ConversationDeleteResponse {
+  conversationId: string;
+  deleted: true;
+  /** The same owner had already deleted it (a repeated request; nothing else happened). */
+  alreadyDeleted: boolean;
+  /** Answers that were being generated and were stopped. Text already sent to a model provider cannot be recalled. */
+  stoppedAnswers: number;
+  /** Attachments deleted with the conversation (their files are removed by a background clean-up job). */
+  attachmentsDeleted: number;
+  /** Attachments kept because another of your conversations still uses them. */
+  attachmentsKept: number;
+}
 
 /** Serialize a conversation event (with an SSE id) in the format SSEParser reads. */
 export function formatConversationEvent(e: ConversationEvent, id?: string): string {

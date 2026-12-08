@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const SERVER_VERSION = "2.2.0";
+export const SERVER_VERSION = "2.3.0";
 
 /** This package's directory (src/ or dist/ -> ..). */
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -100,4 +100,35 @@ export function resolveSecret(value: string | undefined, env: NodeJS.ProcessEnv 
 /** Resolve a path from projects.json (relative to the base directory, see REPO_ROOT). */
 export function repoPath(p: string): string {
   return path.isAbsolute(p) ? p : path.join(REPO_ROOT, p);
+}
+
+/**
+ * Data-lifecycle schedule from the environment (docs/DATA_LIFECYCLE.md):
+ *   CHATBOT_RETENTION_INTERVAL_MINUTES  how often activated retention policies run (default 60; 0 = never on a timer,
+ *                                       only via `chatbot-server retention run`)
+ *   CHATBOT_RETENTION_BATCH             conversations per batch (default 100)
+ *   CHATBOT_RETENTION_MAX_BATCHES       batches per run (default 10)
+ *   CHATBOT_CLEANUP_INTERVAL_SECONDS    file clean-up poll (default 30; deletions also wake it at once)
+ */
+export function readLifecycleEnv(env: NodeJS.ProcessEnv = process.env): {
+  retentionIntervalMs?: number;
+  retentionBatch?: number;
+  retentionMaxBatches?: number;
+  cleanupIntervalMs?: number;
+} {
+  const num = (name: string, min: number, max: number): number | undefined => {
+    const raw = env[name]?.trim();
+    if (!raw) return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} must be an integer from ${min} to ${max}, not "${raw}"`);
+    return n;
+  };
+  const minutes = num("CHATBOT_RETENTION_INTERVAL_MINUTES", 0, 10_080);
+  const seconds = num("CHATBOT_CLEANUP_INTERVAL_SECONDS", 1, 86_400);
+  return {
+    retentionIntervalMs: minutes === undefined ? undefined : minutes * 60_000,
+    retentionBatch: num("CHATBOT_RETENTION_BATCH", 1, 10_000),
+    retentionMaxBatches: num("CHATBOT_RETENTION_MAX_BATCHES", 1, 1_000),
+    cleanupIntervalMs: seconds === undefined ? undefined : seconds * 1000,
+  };
 }

@@ -24,6 +24,13 @@ export interface ChatPanelProps extends UseChatOptions {
   commands?: CommandHandlers;
   /** Extra header content, for example a close button. */
   headerExtra?: ReactNode;
+  /** Show the Conversation menu (export JSON / Markdown, delete). Default true. */
+  conversationControls?: boolean;
+  /**
+   * Called with an export before the panel downloads it. Return true to handle it yourself (for example to save it
+   * through the host app); otherwise the browser downloads the file.
+   */
+  onExport?: (file: { filename: string; contentType: string; text: string }) => boolean | void;
   style?: CSSProperties;
   className?: string;
 }
@@ -67,6 +74,23 @@ const TEXT = {
     needsDecision: "Needs a decision",
     resetFailed: "The previous conversation's waiting messages could not be cancelled. They stay in that conversation (never in this one); open it again to remove them.",
     conflict: "That message changed or has already started. The list was refreshed.",
+    newChatHint: "Start a new, empty conversation. The current one is kept.",
+    conversationMenu: "Conversation",
+    exportJson: "Export (JSON)",
+    exportMarkdown: "Export (Markdown)",
+    exportNote: "Exports contain the text, sources and file names. File contents are not included.",
+    exporting: "Exporting…",
+    exported: "Downloaded",
+    exportFailed: "The export failed. Nothing was changed; try again.",
+    deleteConversation: "Delete conversation…",
+    confirmTitle: "Delete this conversation?",
+    confirmBody:
+      "This permanently deletes its messages, its waiting messages and files attached only to it. An answer being generated is stopped. It cannot be undone. Text already sent to the AI model provider cannot be recalled. Export it first if you want a copy.",
+    confirmDelete: "Delete",
+    deleting: "Deleting…",
+    deleted: "The conversation was deleted.",
+    deletedElsewhere: "This conversation was deleted in another tab or window, or by the retention policy.",
+    deleteFailed: "The conversation was not deleted. Try again.",
     pauseText: {
       stopped: "Stopped. Waiting messages start only when you press Resume.",
       failed: "An answer failed. Retry it, or Skip it to continue with the next message.",
@@ -112,6 +136,23 @@ const TEXT = {
     needsDecision: "결정 필요",
     resetFailed: "이전 대화의 대기 중인 메시지를 취소하지 못했습니다. 그 메시지는 이전 대화에만 남아 있으며(이 대화로 옮겨지지 않음), 이전 대화를 다시 열어 지울 수 있습니다.",
     conflict: "그 메시지는 이미 변경되었거나 시작되었습니다. 목록을 새로 고쳤습니다.",
+    newChatHint: "새 빈 대화를 시작합니다. 현재 대화는 그대로 남습니다.",
+    conversationMenu: "대화",
+    exportJson: "내보내기 (JSON)",
+    exportMarkdown: "내보내기 (Markdown)",
+    exportNote: "내보내기에는 글, 출처, 파일 이름이 들어갑니다. 파일 내용은 포함되지 않습니다.",
+    exporting: "내보내는 중…",
+    exported: "다운로드함",
+    exportFailed: "내보내기에 실패했습니다. 아무것도 바뀌지 않았으니 다시 시도하세요.",
+    deleteConversation: "대화 삭제…",
+    confirmTitle: "이 대화를 삭제할까요?",
+    confirmBody:
+      "이 대화의 메시지, 대기 중인 메시지, 이 대화에만 첨부된 파일을 영구히 삭제합니다. 생성 중인 답변은 중지됩니다. 되돌릴 수 없습니다. 이미 AI 모델 제공자에게 보낸 내용은 회수할 수 없습니다. 사본이 필요하면 먼저 내보내세요.",
+    confirmDelete: "삭제",
+    deleting: "삭제 중…",
+    deleted: "대화를 삭제했습니다.",
+    deletedElsewhere: "이 대화는 다른 탭이나 창에서, 또는 보관 정책에 따라 삭제되었습니다.",
+    deleteFailed: "대화를 삭제하지 못했습니다. 다시 시도하세요.",
     pauseText: {
       stopped: "중지했습니다. 대기 중인 메시지는 다시 시작을 눌러야 시작됩니다.",
       failed: "답변에 실패했습니다. 다시 시도하거나 건너뛰어 다음 메시지로 진행하세요.",
@@ -122,7 +163,7 @@ const TEXT = {
 } as const;
 
 export function ChatPanel(props: ChatPanelProps) {
-  const { title, language = "en", theme, onAction, commands, headerExtra, style, className, ...chatOptions } = props;
+  const { title, language = "en", theme, onAction, commands, headerExtra, style, className, conversationControls = true, onExport, ...chatOptions } = props;
   const chat = useChat(chatOptions);
   const t = TEXT[language];
   const primary = theme?.primaryColor ?? "#2F6FEB";
@@ -135,6 +176,34 @@ export function ChatPanel(props: ChatPanelProps) {
   const [queueFull, setQueueFull] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [exported, setExported] = useState<string | null>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  // a different conversation (New chat, deletion elsewhere) closes the menu, the dialog and the last export note
+  useEffect(() => {
+    setMenuOpen(false);
+    setConfirming(false);
+    setExported(null);
+  }, [chat.conversationId]);
+  useEffect(() => {
+    if (confirming) cancelRef.current?.focus();
+  }, [confirming]);
+
+  async function doExport(format: "json" | "markdown") {
+    setMenuOpen(false);
+    setExported(null);
+    const file = await chat.exportConversation(format);
+    if (!file) return;
+    if (onExport?.(file) !== true) download(file);
+    setExported(file.filename);
+  }
+
+  async function doDelete() {
+    const r = await chat.deleteConversation();
+    if (r !== "failed") setConfirming(false);
+  }
 
   // A message refused because the session ended goes back into the input: the user decides whether to send it again.
   useEffect(() => {
@@ -229,6 +298,7 @@ export function ChatPanel(props: ChatPanelProps) {
         fontFamily: theme?.fontFamily ?? "system-ui, -apple-system, 'Segoe UI', sans-serif",
         fontSize: 14,
         minHeight: 360,
+        position: "relative",
         ...style,
       }}
     >
@@ -253,11 +323,91 @@ export function ChatPanel(props: ChatPanelProps) {
             {t.demoIdentity}
           </span>
         )}
-        <button type="button" data-testid="chatbot-new-chat" onClick={() => void chat.reset()} style={ghostButton}>
+        <button type="button" data-testid="chatbot-new-chat" title={t.newChatHint} onClick={() => void chat.reset()} style={ghostButton}>
           {t.newChat}
         </button>
+        {conversationControls && (
+          <div style={{ position: "relative" }}>
+            <button
+              type="button"
+              data-testid="chatbot-conversation-menu"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              disabled={!chat.conversationId || !!chat.lifecycleBusy}
+              onClick={() => setMenuOpen((o) => !o)}
+              style={ghostButton}
+            >
+              {chat.lifecycleBusy === "exporting" ? t.exporting : chat.lifecycleBusy === "deleting" ? t.deleting : `${t.conversationMenu} ▾`}
+            </button>
+            {menuOpen && chat.conversationId && (
+              <div
+                role="menu"
+                data-testid="chatbot-conversation-actions"
+                onKeyDown={(e) => e.key === "Escape" && setMenuOpen(false)}
+                style={{ position: "absolute", right: 0, top: "calc(100% + 4px)", zIndex: 3, background: "#fff", border: "1px solid #E6E8EC", borderRadius: 8, padding: 6, width: 230, boxShadow: "0 6px 20px rgba(0,0,0,.12)", display: "flex", flexDirection: "column", gap: 4 }}
+              >
+                <button type="button" role="menuitem" data-testid="chatbot-export-json" style={menuItem} onClick={() => void doExport("json")}>
+                  {t.exportJson}
+                </button>
+                <button type="button" role="menuitem" data-testid="chatbot-export-markdown" style={menuItem} onClick={() => void doExport("markdown")}>
+                  {t.exportMarkdown}
+                </button>
+                <span style={{ fontSize: 11, color: "#5B6270", padding: "0 6px 4px" }}>{t.exportNote}</span>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="chatbot-delete-conversation"
+                  style={{ ...menuItem, color: "#B42318", borderTop: "1px solid #F0F1F3" }}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirming(true);
+                  }}
+                >
+                  {t.deleteConversation}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {headerExtra}
       </header>
+      {confirming && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 4, background: "rgba(26,29,35,.35)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="chatbot-confirm-title"
+            aria-describedby="chatbot-confirm-body"
+            data-testid="chatbot-delete-dialog"
+            onKeyDown={(e) => e.key === "Escape" && chat.lifecycleBusy !== "deleting" && setConfirming(false)}
+            style={{ background: "#fff", borderRadius: 10, padding: 16, maxWidth: 360, boxShadow: "0 10px 30px rgba(0,0,0,.25)" }}
+          >
+            <strong id="chatbot-confirm-title">{t.confirmTitle}</strong>
+            <p id="chatbot-confirm-body" style={{ fontSize: 13, lineHeight: 1.45 }}>
+              {t.confirmBody}
+            </p>
+            {chat.noticeKind === "delete_failed" && (
+              <p role="alert" style={{ fontSize: 12, color: "#B42318" }}>
+                {t.deleteFailed}
+              </p>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button ref={cancelRef} type="button" data-testid="chatbot-delete-cancel" style={ghostButton} disabled={chat.lifecycleBusy === "deleting"} onClick={() => setConfirming(false)}>
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                data-testid="chatbot-delete-confirm"
+                style={{ ...primaryButton, background: "#B42318" }}
+                disabled={chat.lifecycleBusy === "deleting"}
+                onClick={() => void doDelete()}
+              >
+                {chat.lifecycleBusy === "deleting" ? t.deleting : t.confirmDelete}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div ref={listRef} role="log" aria-live="polite" style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
         {chat.projectError && <p role="alert">{t.failedProject} ({chat.projectError})</p>}
@@ -270,9 +420,30 @@ export function ChatPanel(props: ChatPanelProps) {
             {reconnectFailed && <span style={{ marginLeft: 8 }}>{t.reconnectFailed}</span>}
           </div>
         )}
-        {chat.notice && (
+        {chat.notice && (chat.noticeKind === "deleted" || chat.noticeKind === "deleted_elsewhere") && (
+          <div role="status" data-testid="chatbot-deleted" data-kind={chat.noticeKind} style={{ border: "1px solid #1F9D55", borderRadius: 8, padding: "6px 10px", background: "#EFFAF3", fontSize: 12 }}>
+            {chat.noticeKind === "deleted" ? t.deleted : t.deletedElsewhere}{" "}
+            <button type="button" style={linkButton} onClick={chat.dismissNotice}>
+              {t.dismiss}
+            </button>
+          </div>
+        )}
+        {exported && (
+          <div role="status" data-testid="chatbot-exported" style={{ fontSize: 12, color: "#1F7A44" }}>
+            {t.exported}: {exported}
+          </div>
+        )}
+        {chat.notice && chat.noticeKind !== "deleted" && chat.noticeKind !== "deleted_elsewhere" && !(confirming && chat.noticeKind === "delete_failed") && (
           <div role="alert" data-testid="chatbot-notice" style={{ border: "1px solid #C77700", borderRadius: 8, padding: "6px 10px", background: "#FFF8EC", fontSize: 12 }}>
-            {chat.noticeKind === "reset_failed" ? t.resetFailed : chat.noticeKind === "conflict" ? t.conflict : chat.notice}{" "}
+            {chat.noticeKind === "reset_failed"
+              ? t.resetFailed
+              : chat.noticeKind === "conflict"
+                ? t.conflict
+                : chat.noticeKind === "export_failed"
+                  ? t.exportFailed
+                  : chat.noticeKind === "delete_failed"
+                    ? t.deleteFailed
+                    : chat.notice}{" "}
             <button type="button" style={linkButton} onClick={chat.dismissNotice}>
               {t.dismiss}
             </button>
@@ -528,6 +699,22 @@ function Bubble({ role, primary = "#2F6FEB", children }: { role: "user" | "assis
   );
 }
 
+/** Browser download of an export (an object URL that is released right after the click). */
+function download(file: { filename: string; contentType: string; text: string }) {
+  if (typeof document === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) return;
+  const url = URL.createObjectURL(new Blob([file.text], { type: file.contentType }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.filename;
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+const menuItem: CSSProperties = { background: "none", border: "none", textAlign: "left", padding: "6px 8px", borderRadius: 6, cursor: "pointer", font: "inherit", fontSize: 13 };
 const ghostButton: CSSProperties = { background: "transparent", border: "1px solid #E6E8EC", borderRadius: 8, padding: "4px 10px", cursor: "pointer", font: "inherit", fontSize: 12 };
 const primaryButton: CSSProperties = { color: "#fff", border: "none", borderRadius: 8, padding: "8px 14px", cursor: "pointer", font: "inherit", fontWeight: 600 };
 const chipButton: CSSProperties = { background: "#fff", border: "1px solid #E6E8EC", borderRadius: 999, padding: "4px 10px", cursor: "pointer", font: "inherit", fontSize: 12 };

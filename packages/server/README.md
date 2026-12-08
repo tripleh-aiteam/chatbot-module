@@ -13,7 +13,7 @@ Not published to a registry yet. Install both packed tarballs together (the serv
 for the shared protocol):
 
 ```sh
-npm install ./triple-h-chatbot-server-2.2.0.tgz ./triple-h-chatbot-2.2.0.tgz
+npm install ./triple-h-chatbot-server-2.3.0.tgz ./triple-h-chatbot-2.3.0.tgz
 ```
 
 Requires Node ≥ 20.11 and PostgreSQL with the `vector` extension (pgvector), for example `pgvector/pgvector:pg16`.
@@ -38,6 +38,22 @@ attachments) are resolved from the current directory, or from `CHATBOT_BASE_DIR`
 | `CHATBOT_ENV` | `production` | `development` allows demo identity and fault injection |
 | `CHATBOT_HOST` / `CHATBOT_API_PORT` | `127.0.0.1` / `4311` | |
 | `CHATBOT_ATTACHMENTS_DIR` | `./.data/attachments` | |
+| `CHATBOT_RETENTION_INTERVAL_MINUTES` | `60` | how often **activated** retention policies run; `0` = only from the CLI |
+| `CHATBOT_CLEANUP_INTERVAL_SECONDS` | `30` | attachment-file clean-up poll after deletions |
+
+### Data lifecycle (PostgreSQL)
+
+```sh
+npx chatbot-server retention plan --project <id>                  # dry run: what a policy would delete, and the TOTAL
+npx chatbot-server retention activate --project <id> --confirm N  # N must equal that TOTAL; nothing expires before this
+npx chatbot-server retention run | deactivate --project <id>
+npx chatbot-server cleanup status | run [--retry-now]             # file clean-up jobs left by deletions
+npx chatbot-server deletions export --out ledger.json             # before restoring a backup
+npx chatbot-server deletions reapply --in ledger.json             # after restoring: deleted conversations stay deleted
+```
+
+See `docs/DATA_LIFECYCLE.md` in the repository. Deletion does not reach logs, backups or text already sent to a
+model provider. This is not a legal compliance certification.
 
 In production, user tokens are verified with a `publicKey` (`"file:keys/idp.public.pem"` or `"env:NAME"`), a local
 `jwksFile`, or an **https** `jwksUrl`. Demo identity, development keys and fault injection are refused.

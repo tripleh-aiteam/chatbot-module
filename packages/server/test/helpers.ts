@@ -49,6 +49,8 @@ export async function testApp(
     providerFor?: (p: ProjectConfig) => ChatProvider;
     policy?: Partial<Pick<AppDeps["config"], "environment" | "allowDemoAuth">>;
     queue?: AppDeps["queue"];
+    lifecycle?: AppDeps["lifecycle"];
+    attachments?: (dir: string) => AppDeps["attachments"];
   } = {},
 ) {
   const storage = opts.storage ?? createMemoryStorage();
@@ -57,10 +59,11 @@ export async function testApp(
     config: { maxAttachmentBytes: 64 * 1024, logLevel: "silent", environment: "development", allowDemoAuth: true, ...opts.policy },
     projects: new ProjectRegistry(opts.projects ?? [project()]),
     storage,
-    attachments: new LocalDiskAttachmentStorage(dir),
+    attachments: opts.attachments ? opts.attachments(dir) : new LocalDiskAttachmentStorage(dir),
     providerFor: opts.providerFor,
     logger: false,
     queue: { tickMs: 50, ...opts.queue },
+    lifecycle: { autoStart: false, ...opts.lifecycle },
   });
   return { app, storage, dir };
 }

@@ -165,6 +165,23 @@ export interface ProjectConfig {
   allowBrowserIngest?: boolean;
   /** Message queue: most pending (not yet started) messages per conversation (default 10, server-enforced). */
   queue?: { maxPending?: number };
+  /**
+   * Automatic expiry (2.3). Absent or enabled: false = no automatic expiry. A policy only runs after an operator ran
+   * `chatbot-server retention plan` and `retention activate` for exactly this policy (see docs/DATA_LIFECYCLE.md).
+   */
+  retention?: RetentionConfig;
+  /**
+   * DEVELOPMENT ONLY (refused when CHATBOT_ENV=production): the review page's lifecycle controls (simulated clean-up
+   * failures, back-dating fictional conversations, retention dry run / activation from the browser).
+   */
+  devLifecycleControls?: boolean;
+}
+
+export interface RetentionConfig {
+  /** Conversations whose last meaningful activity is older than maxAgeDays are deleted (same path as a user's delete). */
+  conversations?: { enabled: boolean; maxAgeDays?: number };
+  /** Uploads never linked to any message, older than maxAgeHours, are deleted. */
+  unattachedUploads?: { enabled: boolean; maxAgeHours?: number };
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -252,9 +269,31 @@ function validateProject(p: ProjectConfig): void {
   if (p.queue?.maxPending !== undefined && (!Number.isInteger(p.queue.maxPending) || p.queue.maxPending < 1 || p.queue.maxPending > 100)) {
     throw new Error(`${where}: queue.maxPending must be an integer from 1 to 100`);
   }
+  validateRetention(p, where);
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);
   validateAuth(p, where);
+}
+
+function validateRetention(p: ProjectConfig, where: string): void {
+  if (p.devLifecycleControls !== undefined && typeof p.devLifecycleControls !== "boolean") throw new Error(`${where}: devLifecycleControls must be true or false`);
+  const r = p.retention;
+  if (r === undefined) return;
+  if (!r || typeof r !== "object") throw new Error(`${where}: retention must be an object`);
+  const c = r.conversations;
+  if (c !== undefined) {
+    if (typeof c?.enabled !== "boolean") throw new Error(`${where}: retention.conversations.enabled must be true or false (explicit)`);
+    if (c.enabled && !(Number.isInteger(c.maxAgeDays) && c.maxAgeDays! >= 1 && c.maxAgeDays! <= 3650)) {
+      throw new Error(`${where}: retention.conversations.maxAgeDays must be an integer from 1 to 3650`);
+    }
+  }
+  const u = r.unattachedUploads;
+  if (u !== undefined) {
+    if (typeof u?.enabled !== "boolean") throw new Error(`${where}: retention.unattachedUploads.enabled must be true or false (explicit)`);
+    if (u.enabled && !(Number.isInteger(u.maxAgeHours) && u.maxAgeHours! >= 1 && u.maxAgeHours! <= 8760)) {
+      throw new Error(`${where}: retention.unattachedUploads.maxAgeHours must be an integer from 1 to 8760`);
+    }
+  }
 }
 
 export const ASYMMETRIC_ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA", "Ed25519"];

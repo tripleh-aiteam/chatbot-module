@@ -24,6 +24,63 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.3.0] — 2026-12-08
+
+### Conversation data lifecycle
+
+Export, deletion, reliable file clean-up and opt-in retention. Details: [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md).
+This is a technical description, not a legal compliance certification.
+
+#### Server
+- **Migration `005_data_lifecycle.sql`:**
+  - `conversation_deletions` (ledger: ids, times, reason, owner hash; no content);
+  - `cleanup_jobs` (file clean-up outbox);
+  - `retention_activations` and `retention_runs`;
+  - indexes for retention and attachment links.
+- **Export:** `GET …/conversations/:cid/export?format=json|markdown`.
+  - Owner only; one consistent snapshot.
+  - Safe file name, `no-store`, `nosniff`; `413 export_too_large` above 5,000 messages or 20 MiB.
+  - Inaccessible citations lose their excerpts. Attachments are metadata only. Recorded actions are inert.
+  - No tokens, keys, paths or extracted text.
+- **Deletion:** `DELETE …/conversations/:cid`, owner only. One transaction that:
+  - deletes messages, queue items, runs, the queue row, the conversation, and the attachments no other conversation
+    links;
+  - writes the ledger and the clean-up jobs.
+
+  After it, running answers are aborted (also in other processes), late workers are fenced out, and streams get
+  `conversation.deleted`. Repeats return `alreadyDeleted`. Others always get `404`. Knowledge documents are never
+  deleted.
+- **File clean-up worker:** leased, idempotent, exponential backoff. It records only error codes.
+- **Retention per project** (`retention` in projects.json; explicit `enabled`):
+  - age is measured from the last meaningful activity;
+  - dry run, then **explicit activation** confirmed with the dry-run total; a changed policy stops deleting until it
+    is re-activated;
+  - bounded batches, a cross-process advisory lock, a bounded grace for running answers, run records;
+  - a separate expiry for unlinked uploads;
+  - schedule `CHATBOT_RETENTION_INTERVAL_MINUTES`.
+- **CLI:** `chatbot-server retention plan|activate|run|deactivate`, `cleanup status|run`,
+  `deletions export|reapply` (restore without resurrection).
+- `conversations.updatedAt` is now the activity clock (submit, edit, answer start/finish; never reads).
+- Submitting to a conversation deleted at the same moment returns `404`. CORS exposes `content-disposition`.
+- **Development only:** `devLifecycleControls` (simulated clean-up failures, back-dating, retention controls) is
+  refused unless `CHATBOT_ENV=development`.
+
+#### Client and UI
+- `ChatClient.exportConversation`, `exportConversationJson`, `deleteConversation`. `watch` stops on
+  `conversation.deleted`.
+- `useChat`: `exportConversation`, `deleteConversation`, `lifecycleBusy`. Deletion clears the view, stops the watch,
+  ignores stale callbacks, and tells other tabs.
+- `ChatPanel`: a **Conversation ▾** menu (Export JSON, Export Markdown, Delete conversation…) with a confirmation
+  dialog, busy and disabled states, en/ko text, and `conversationControls` / `onExport` props, also in the embed.
+  **New chat** keeps the old conversation; only Delete removes it.
+
+#### Verification
+- `packages/server/test/lifecycle.test.ts` covers memory and PostgreSQL (isolated database): export content and
+  permissions, deletion and shared attachments, five race scenarios, clean-up retry, retention boundaries and
+  activation, multi-process sweep and clean-up, and restore.
+- React and client tests. Review page `#lifecycle` with its e2e test. External consumers (headless, React 18/19)
+  export and delete from the installed tarballs.
+
 ## [2.2.0] — 2026-12-08
 
 ### Server-side message queue
