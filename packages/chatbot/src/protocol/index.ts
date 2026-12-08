@@ -13,14 +13,64 @@
  *   POST /v1/projects/:projectId/chat            -> ChatResponse (single shot)
  *   POST /v1/projects/:projectId/chat/stream     -> text/event-stream of StreamEvent
  *   POST /v1/projects/:projectId/attachments     -> AttachmentRef (multipart, field "file")
- *   POST /v1/projects/:projectId/documents       -> { documentId, chunks } (RAG ingest, when enabled)
+ *   GET  /v1/projects/:projectId/me              -> Identity (the verified caller)
+ *   GET  /v1/projects/:projectId/documents       -> { documents: DocumentInfo[] } (readable by the caller)
+ *   POST /v1/projects/:projectId/documents       -> DocumentInfo (RAG ingest, when enabled; owner-private by default)
+ *   GET  /v1/projects/:projectId/documents/:id   -> DocumentInfo + preview (access re-checked on every open)
+ *   PATCH/v1/projects/:projectId/documents/:id/access -> DocumentInfo (owner/admin only)
+ *   DELETE /v1/projects/:projectId/documents/:id -> 204
  *   POST /v1/projects/:projectId/search          -> { results: Citation[] }
+ *
+ * Authentication: verified projects need `Authorization: Bearer <short-lived user token>` (or a trusted backend's
+ * delegation). `x-chatbot-user` is only read by projects in explicit demo mode. See docs/SECURITY.md.
  */
 
 export const PROTOCOL_VERSION = "2" as const;
 
-/** Header carrying the host application's user id. Identification only — see docs/SECURITY.md. */
+/**
+ * Header carrying a user id for projects in DEMO identity mode only. It is never authentication and verified projects
+ * ignore it. See docs/SECURITY.md.
+ */
 export const USER_HEADER = "x-chatbot-user";
+
+/** How a project establishes who is calling. "demo" is unauthenticated and only allowed in development. */
+export interface AuthInfo {
+  mode: "demo" | "verified";
+  /** Ways a verified project accepts identity: user tokens (jwt) and/or trusted host backends (service). */
+  methods: ("jwt" | "service")[];
+}
+
+/** The caller as the server verified it (GET /v1/projects/:id/me). */
+export interface Identity {
+  subject: string;
+  tenantId: string;
+  projectId: string;
+  roles: string[];
+  groups: string[];
+  method: "jwt" | "delegated" | "service" | "demo";
+  /** True when the identity is an unverified demo identity. */
+  demo: boolean;
+}
+
+export type DocumentVisibility = "private" | "restricted" | "project";
+
+export interface DocumentInfo {
+  id: string;
+  sourceId: string;
+  title: string;
+  url?: string;
+  visibility: DocumentVisibility;
+  /** Present only for the document's owner or a manager. */
+  grants?: { users: string[]; groups: string[] };
+  /** The caller owns this document. */
+  owned: boolean;
+  /** The caller may replace, share, unshare or delete it. */
+  canManage: boolean;
+  chunks?: number;
+  updatedAt?: string;
+  /** Only on GET /documents/:id: the start of the text, after the access check. */
+  preview?: string;
+}
 
 export type Language = "en" | "ko";
 
@@ -38,6 +88,7 @@ export interface ProjectInfo {
     persistence: PersistenceInfo;
   };
   provider: { kind: string; model?: string };
+  auth: AuthInfo;
 }
 
 export interface PersistenceInfo {
@@ -52,6 +103,8 @@ export interface HealthResponse {
   protocol: typeof PROTOCOL_VERSION;
   persistence: PersistenceInfo;
   projects: string[];
+  /** Deployment mode, and which projects run with unverified demo identity (always empty in production). */
+  auth: { environment: "development" | "production"; demoProjects: string[] };
 }
 
 export interface Conversation {
@@ -83,6 +136,10 @@ export interface Citation {
   snippet: string;
   url?: string;
   score?: number;
+  /** Built-in knowledge: the document id, for opening the source (GET /documents/:id re-checks access). */
+  documentId?: string;
+  /** False when the caller can no longer open this source; its snippet is then removed. */
+  available?: boolean;
 }
 
 export interface AttachmentRef {

@@ -1,6 +1,6 @@
 {
   "name": "@triple-h/chatbot-server",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Reference backend for @triple-h/chatbot: Fastify + PostgreSQL/pgvector, provider adapters (mock, Ollama, OpenAI-compatible, HTTP adapters to existing project backends), RAG and local-disk attachments.",
   "type": "module",
@@ -11,13 +11,15 @@
     "build": "tsc -p tsconfig.build.json && node -e \"require('fs').cpSync('src/db/migrations','dist/db/migrations',{recursive:true})\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "tsx --conditions=source src/db/migrate.ts",
-    "db:seed": "tsx --conditions=source src/db/seed.ts"
+    "db:seed": "tsx --conditions=source src/db/seed.ts",
+    "db:classify": "tsx --conditions=source src/db/classify.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/multipart": "^10.1.9",
-    "@triple-h/chatbot": "2.0.0",
+    "@triple-h/chatbot": "2.1.0",
     "fastify": "^5.12.8",
+    "jose": "^6.3.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {

@@ -38,6 +38,14 @@ export const DEMO_DOCUMENTS: Record<string, DocumentInput[]> = {
       text: "Fictional minutes. Decisions: launch the beta on 15 March; Jae owns the onboarding checklist. Action items: draft the release notes by Friday; book the usability test room.",
     },
   ],
+  // Verified review project (fictional tenant "acme"): one project-wide document every member may read.
+  review: [
+    {
+      sourceId: "demo-review-handbook",
+      title: "Acme handbook (fictional): office hours",
+      text: "Fictional handbook for the permission review. The Acme office is open from 09:00 to 18:00. Everyone in the project may read this document.",
+    },
+  ],
   showcase: [
     {
       sourceId: "demo-showcase-1",
@@ -51,3 +59,6 @@ export const DEMO_DOCUMENTS: Record<string, DocumentInput[]> = {
     },
   ],
 };
+
+/** Tenants for fixtures of verified projects without a fixed tenant. */
+export const FIXTURE_TENANTS: Record<string, string> = { review: "acme" };

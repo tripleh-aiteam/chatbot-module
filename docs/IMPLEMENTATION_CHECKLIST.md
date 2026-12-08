@@ -1,4 +1,4 @@
-# Implementation checklist — 2.0.0
+# Implementation checklist — 2.1.0
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
@@ -68,11 +68,33 @@ Each requirement from the implementation brief, with the code that meets it and 
 | 28 | The showcase calls the API | e2e "the showcase reaches the API and shows the persistence mode" | ✅ |
 | 29 | A mock streamed conversation works | e2e "a mock-backed conversation streams token by token, cites sources, and survives a reload" (memory and PostgreSQL modes) | ✅ |
 
+## 2.1.0: verified identity and permission-aware knowledge
+
+All test files are under `packages/server/test` unless the path says otherwise.
+
+| # | Requirement | Where | Evidence | |
+|---|---|---|---|---|
+| 30 | Verified principal (subject, tenant, membership, roles, groups) | `server/src/auth/{index,types}.ts` | `auth.test.ts` | ✅ |
+| 31 | JWT: public key / JWKS, algorithm allowlist, iss/aud/exp/nbf, rotation, bounded cache | `Authenticator.fromJwt`, `keyFor` (jose) | `auth.test.ts`: missing, malformed, expired, tampered, wrong iss/aud/alg, unknown key, rotation, JWKS down → 503; review page `#auth` | ✅ |
+| 32 | Trusted backend delegation, project-scoped, never from browsers | `Authenticator.fromService` | `auth.test.ts`: invalid delegation, origin refused, cross-project key; review `#auth` | ✅ |
+| 33 | Demo identity only by explicit development config; refused in production; labelled | `assertAuthPolicy`, `config.ts`, `/v1/health`, `ChatPanel` badge | `auth.test.ts` "dev identity refused in production"; `app.test.ts` health auth | ✅ |
+| 34 | No silent key generation | `scripts/auth-dev-setup.mjs` (explicit, refuses production) | review | ✅ |
+| 35 | Identity on every route, including legacy; `x-chatbot-user` not authoritative | `app.ts` `withPrincipal` | `auth.test.ts` spoofed header; `app.test.ts` legacy tests | ✅ |
+| 36 | Token callbacks for React, headless and embed; reconnect; no automatic repeat | `client/index.ts` `getToken`, `useChat`, `ChatPanel`, `embed/index.tsx` | `packages/chatbot/test/client-auth.test.ts`, `ChatPanel.test.tsx` (401 → reconnect, no duplicate POST) | ✅ |
+| 37 | Visibility private / restricted / project, private by default, role-gated management | `auth/permissions.ts`, `rag/knowledge.ts` | `permissions.test.ts` (Alice/Bob, shared, restricted, admin); review `#documents` | ✅ |
+| 38 | Same source id cannot overwrite another owner's document | namespace + `documents_source_identity` | `permissions.test.ts`; review `#documents` | ✅ |
+| 39 | Filter before top-k for vector, keyword and RRF; citations and previews; re-check on open | `storage/postgres.ts` `readableSql`, `storage/memory.ts` | `permissions.test.ts` store parity (memory and PostgreSQL); recorded provider payloads | ✅ |
+| 40 | History after revocation or deletion | `chat-service.ts` `modelHistory`, provenance | `history.test.ts`; review `#revocation` | ✅ |
+| 41 | HTTP adapter delegation (signed assertion, fail closed) and a FastAPI example | `auth/assertion.ts`, `HttpRetriever`, `examples/fastapi-adapter/main.py` | `adapter-identity.test.ts` (FAKE upstream); review `#adapter`; the FastAPI example was run against real server-signed assertions | ⚠️ not run against the real Digital Twin (see SECURITY.md §4) |
+| 42 | Versioned migration, tested on existing records; classification path | `db/migrations/002_identity_permissions.sql`, `db/classify.ts` | `postgres.test.ts` migration 002 test | ✅ |
+| 43 | Client message queue (type while an answer streams) | `useChat` queue, `ChatPanel` queued list | `ChatPanel.test.tsx` queue tests; e2e `review.spec.ts` | ✅ |
+
 ## Not done yet
 
 - **Search scale:** an ANN index (HNSW) per embedding model; search is currently exact.
-- **Authentication:** signed user tokens (JWT) so the user id is authenticated, not only identified.
-- **Multiple instances:** a shared rate limiter.
+- **Real identity provider:** connect a real IdP and the real Digital Twin search (see SECURITY.md §4). Only the
+  fictional dev IdP and the FAKE upstream have been exercised.
+- **Multiple instances:** a shared rate limiter and JWKS cache.
 - **Attachments:** PDF, Office and image text extraction; antivirus scanning.
 - **Data management:** retention and deletion endpoints.
 - **Voice:** transcription and speech are not in v2 yet (they remain in `ChatbotOverlay`).

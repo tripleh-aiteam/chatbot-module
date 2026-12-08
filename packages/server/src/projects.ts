@@ -5,7 +5,89 @@
  * Secrets never live in the file: header values and keys use "env:VARIABLE" references resolved on the server.
  */
 import { readFileSync } from "node:fs";
+import { resolveSecret } from "./config.js";
 import type { PersistenceInfo, ProjectInfo } from "@triple-h/chatbot/protocol";
+
+/**
+ * How a project establishes identity.
+ *  - demo:     UNVERIFIED identity from the x-chatbot-user header. Only starts when CHATBOT_ENV=development and
+ *              CHATBOT_ALLOW_DEMO_AUTH=true. Never use it for real data.
+ *  - verified: signed user tokens (jwt) and/or trusted host backends (services). Requests without valid identity fail.
+ */
+export type AuthConfig = { kind: "demo"; roles?: string[] } | VerifiedAuthConfig;
+
+export interface VerifiedAuthConfig {
+  kind: "verified";
+  /** Fixed tenant for this project. When set, a token's tenant claim must equal it. */
+  tenant?: string;
+  jwt?: JwtAuthConfig;
+  services?: ServiceAuthConfig[];
+}
+
+export interface JwtAuthConfig {
+  issuer: string;
+  audience: string;
+  /** Asymmetric algorithms only (RS*, PS*, ES*, EdDSA). Required: there is no default. */
+  algorithms: string[];
+  /** Exactly one key source. jwksUrl is fetched lazily and cached; https is required outside development. */
+  jwksUrl?: string;
+  /** Local JWKS file (read at start; restart to rotate). */
+  jwksFile?: string;
+  /** SPKI PEM public key, "env:NAME" or "file:path". */
+  publicKey?: string;
+  /** Development fixture keys: refused when CHATBOT_ENV=production. */
+  devOnly?: boolean;
+  clockToleranceSeconds?: number;
+  maxTokenAgeSeconds?: number;
+  claims?: { tenant?: string; projects?: string; roles?: string; groups?: string };
+  jwks?: { cacheMaxAgeMs?: number; cooldownMs?: number; timeoutMs?: number };
+}
+
+/** A trusted host backend (server-to-server). Its key is project-scoped: it only works for the project listing it. */
+export interface ServiceAuthConfig {
+  id: string;
+  /** "env:NAME" or "file:path"; comma-separated keys allow rotation. */
+  keys: string;
+  /** Allow acting for a user via x-chatbot-on-behalf-of (never from browsers). */
+  allowDelegation?: boolean;
+  /** Roles the service has when it acts as itself (for example a connector that ingests shared documents). */
+  roles?: string[];
+  /** The only roles a delegated user may be given (taken from x-chatbot-on-behalf-of-roles, filtered by this list). */
+  delegatedRoles?: string[];
+  /** Accept x-chatbot-on-behalf-of-groups from this service. */
+  allowGroups?: boolean;
+  /** Tenant of the users this service may speak for. Defaults to the project's tenant, then "default". */
+  tenant?: string;
+}
+
+/**
+ * Identity sent to an upstream service (project search or project backend).
+ *  - signed-assertion: a short-lived JWT signed by THIS server for THIS upstream (audience), carrying the verified
+ *    principal. The upstream must verify it and enforce its own document permissions.
+ *  - none: the upstream receives no user identity. Allowed only when declared, and only for upstreams that hold no
+ *    per-user data.
+ */
+export type UpstreamIdentityConfig =
+  | {
+      mode: "signed-assertion";
+      audience: string;
+      issuer?: string;
+      /** PKCS#8 PEM private key: "env:NAME" or "file:path". */
+      signingKey: string;
+      alg: "ES256" | "ES384" | "EdDSA" | "RS256" | "PS256";
+      kid?: string;
+      ttlSeconds?: number;
+    }
+  | { mode: "none" };
+
+export interface KnowledgePolicy {
+  /** Roles that may add documents (always owner-private unless they also may share). Default contributor, admin. */
+  ingestRoles?: string[];
+  /** Roles that may make a document visible to the whole project. Default admin. */
+  publishRoles?: string[];
+  /** Roles that may manage (unpublish, delete) project-visible documents they do not own. Default admin. */
+  adminRoles?: string[];
+}
 
 export type ProviderConfig =
   | { kind: "mock"; delayMs?: number }
@@ -27,6 +109,7 @@ export type ProviderConfig =
       model?: string;
       headers?: Record<string, string>;
       timeoutMs?: number;
+      identity?: UpstreamIdentityConfig;
     };
 
 export type EmbeddingConfig =
@@ -49,6 +132,13 @@ export type RagConfig =
       map?: { sourceId?: string; title?: string; snippet?: string; url?: string; score?: string };
       headers?: Record<string, string>;
       timeoutMs?: number;
+      /** Required for verified projects: how the upstream learns who is searching. */
+      identity?: UpstreamIdentityConfig;
+      /**
+       * Optional: POST { source_ids } -> { accessible: [ids] } with the same identity. Lets the server keep earlier
+       * answers that used upstream sources in the model's history; without it, such answers are withheld.
+       */
+      accessCheckUrl?: string;
     };
 
 export interface ProjectConfig {
@@ -62,11 +152,12 @@ export interface ProjectConfig {
   provider: ProviderConfig;
   rag: RagConfig;
   attachments?: { enabled: boolean; allowedTypes?: string[] };
-  /** "bearer": requests need Authorization: Bearer <token>; tokens come from an env variable (comma-separated). */
-  auth?: { kind: "none" } | { kind: "bearer"; tokens: string };
+  /** Required. See AuthConfig. */
+  auth: AuthConfig;
+  knowledge?: KnowledgePolicy;
   historyMessages?: number;
   rateLimitPerMinute?: number;
-  /** Allow POST /documents from browsers (default false: ingest is server-to-server only). */
+  /** Allow document management from browsers (default false: server-to-server only). Identity is required either way. */
   allowBrowserIngest?: boolean;
 }
 
@@ -83,16 +174,20 @@ export class ProjectRegistry {
     }
   }
 
-  static fromFile(file: string, extraOrigins: string[] = []): ProjectRegistry {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(file, "utf8"));
-    } catch (e) {
-      throw new Error(`Could not read the projects file ${file}: ${(e as Error).message}`);
+  static fromFile(file: string | string[], extraOrigins: string[] = []): ProjectRegistry {
+    const all: ProjectConfig[] = [];
+    for (const f of Array.isArray(file) ? file : [file]) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(f, "utf8"));
+      } catch (e) {
+        throw new Error(`Could not read the projects file ${f}: ${(e as Error).message}`);
+      }
+      const list = (parsed as { projects?: unknown }).projects;
+      if (!Array.isArray(list)) throw new Error(`${f}: expected { "projects": [ … ] }`);
+      all.push(...(list as ProjectConfig[]).map(resolveUrlRefs));
     }
-    const list = (parsed as { projects?: unknown }).projects;
-    if (!Array.isArray(list)) throw new Error(`${file}: expected { "projects": [ … ] }`);
-    return new ProjectRegistry(list as ProjectConfig[], extraOrigins);
+    return new ProjectRegistry(all, extraOrigins);
   }
 
   get(id: string): ProjectConfig | undefined {
@@ -111,6 +206,24 @@ export class ProjectRegistry {
   anyOriginAllowed(origin: string): boolean {
     return this.all().some((p) => p.allowedOrigins.includes(origin));
   }
+}
+
+/**
+ * Upstream URLs may be written "env:NAME" (resolved once at load), so one projects file works on whatever port a
+ * development service actually got. A reference that does not resolve is an error: never a silent fallback.
+ */
+function resolveUrlRefs(p: ProjectConfig): ProjectConfig {
+  const fix = (v: string | undefined, field: string) => {
+    if (!v?.startsWith("env:")) return v;
+    const out = resolveSecret(v);
+    if (!out) throw new Error(`project "${p?.id ?? "?"}": ${field} ${v} is not set`);
+    return out;
+  };
+  if (!p || typeof p !== "object") return p;
+  const out = { ...p };
+  if (p.rag?.kind === "http") out.rag = { ...p.rag, url: fix(p.rag.url, "rag.url")!, accessCheckUrl: fix(p.rag.accessCheckUrl, "rag.accessCheckUrl") };
+  if (p.provider?.kind === "http") out.provider = { ...p.provider, url: fix(p.provider.url, "provider.url")! };
+  return out;
 }
 
 function validateProject(p: ProjectConfig): void {
@@ -132,6 +245,77 @@ function validateProject(p: ProjectConfig): void {
   }
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);
+  validateAuth(p, where);
+}
+
+export const ASYMMETRIC_ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA", "Ed25519"];
+const NAME = /^[\w.:@-]{1,64}$/;
+
+function validateAuth(p: ProjectConfig, where: string): void {
+  const auth = p.auth as AuthConfig | { kind?: string } | undefined;
+  if (!auth || typeof auth !== "object") {
+    throw new Error(`${where}: "auth" is required. Use { "kind": "verified", … } (see INTEGRATION.md), or { "kind": "demo" } for a local demo.`);
+  }
+  if (auth.kind === "none" || auth.kind === "bearer") {
+    throw new Error(`${where}: auth.kind "${auth.kind}" was removed in 2.1: it never verified who the user is. See MIGRATION.md ("2.0 -> 2.1").`);
+  }
+  if (auth.kind === "demo") {
+    for (const r of (auth as { roles?: string[] }).roles ?? []) if (!NAME.test(r)) throw new Error(`${where}: invalid demo role "${r}"`);
+  } else if (auth.kind === "verified") {
+    const v = auth as VerifiedAuthConfig;
+    if (!v.jwt && !v.services?.length) throw new Error(`${where}: a verified project needs auth.jwt and/or auth.services`);
+    if (v.tenant !== undefined && !NAME.test(v.tenant)) throw new Error(`${where}: invalid auth.tenant`);
+    if (v.jwt) {
+      const j = v.jwt;
+      if (!j.issuer || !j.audience) throw new Error(`${where}: auth.jwt needs issuer and audience`);
+      if (!Array.isArray(j.algorithms) || !j.algorithms.length) throw new Error(`${where}: auth.jwt.algorithms must list the accepted algorithms`);
+      for (const a of j.algorithms) {
+        if (!ASYMMETRIC_ALGORITHMS.includes(a)) throw new Error(`${where}: auth.jwt.algorithms: "${a}" is not allowed (asymmetric algorithms only)`);
+      }
+      const sources = [j.jwksUrl, j.jwksFile, j.publicKey].filter(Boolean).length;
+      if (sources !== 1) throw new Error(`${where}: auth.jwt needs exactly one of jwksUrl, jwksFile, publicKey`);
+      if (j.clockToleranceSeconds !== undefined && !(j.clockToleranceSeconds >= 0 && j.clockToleranceSeconds <= 300)) {
+        throw new Error(`${where}: auth.jwt.clockToleranceSeconds must be between 0 and 300`);
+      }
+    }
+    const ids = new Set<string>();
+    for (const s of v.services ?? []) {
+      if (!s || !NAME.test(s.id ?? "")) throw new Error(`${where}: every auth.services entry needs a valid id`);
+      if (ids.has(s.id)) throw new Error(`${where}: duplicate service id "${s.id}"`);
+      ids.add(s.id);
+      if (typeof s.keys !== "string" || !/^(env|file):/.test(s.keys)) throw new Error(`${where}: service "${s.id}": keys must be an "env:NAME" or "file:path" reference`);
+      if (s.tenant && v.tenant && s.tenant !== v.tenant) throw new Error(`${where}: service "${s.id}": tenant differs from the project's tenant`);
+    }
+  } else {
+    throw new Error(`${where}: auth.kind must be "verified" or "demo"`);
+  }
+
+  const verified = auth.kind === "verified";
+  const checkIdentity = (id: UpstreamIdentityConfig | undefined, what: string) => {
+    if (!id) {
+      if (verified) throw new Error(`${where}: ${what}.identity is required for verified projects ("signed-assertion", or "none" for upstreams without per-user data)`);
+      return;
+    }
+    if (id.mode === "none") return;
+    if (id.mode !== "signed-assertion") throw new Error(`${where}: ${what}.identity.mode must be "signed-assertion" or "none"`);
+    if (!id.audience) throw new Error(`${where}: ${what}.identity.audience is required`);
+    if (!/^(env|file):/.test(id.signingKey ?? "")) throw new Error(`${where}: ${what}.identity.signingKey must be an "env:" or "file:" reference`);
+    if (!["ES256", "ES384", "EdDSA", "RS256", "PS256"].includes(id.alg)) throw new Error(`${where}: ${what}.identity.alg is not supported`);
+    if (id.ttlSeconds !== undefined && !(id.ttlSeconds > 0 && id.ttlSeconds <= 300)) throw new Error(`${where}: ${what}.identity.ttlSeconds must be 1..300`);
+  };
+  if (p.provider.kind === "http") {
+    checkIdentity(p.provider.identity, "provider");
+    if (p.provider.identity?.mode === "signed-assertion" && Object.keys(p.provider.headers ?? {}).some((h) => h.toLowerCase() === "authorization")) {
+      throw new Error(`${where}: provider.headers must not set authorization when the signed assertion is used`);
+    }
+  }
+  if (p.rag.kind === "http") {
+    checkIdentity(p.rag.identity, "rag");
+    if (p.rag.identity?.mode === "signed-assertion" && Object.keys(p.rag.headers ?? {}).some((h) => h.toLowerCase() === "authorization")) {
+      throw new Error(`${where}: rag.headers must not set authorization when the signed assertion is used`);
+    }
+    if (p.rag.accessCheckUrl && p.rag.identity?.mode !== "signed-assertion") throw new Error(`${where}: rag.accessCheckUrl needs the signed-assertion identity`);
+  }
 }
 
 export function publicProjectInfo(p: ProjectConfig, persistence: PersistenceInfo): ProjectInfo {
@@ -148,5 +332,9 @@ export function publicProjectInfo(p: ProjectConfig, persistence: PersistenceInfo
       persistence,
     },
     provider: { kind: p.provider.kind, model: "model" in p.provider ? p.provider.model : undefined },
+    auth:
+      p.auth.kind === "demo"
+        ? { mode: "demo", methods: [] }
+        : { mode: "verified", methods: [...(p.auth.jwt ? (["jwt"] as const) : []), ...(p.auth.services?.length ? (["service"] as const) : [])] },
   };
 }

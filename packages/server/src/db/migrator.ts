@@ -18,7 +18,8 @@ export function listMigrations(dir = migrationsDir()): { version: string; file: 
     .map((f) => ({ version: f.replace(/\.sql$/, ""), file: path.join(dir, f) }));
 }
 
-export async function migrate(databaseUrl: string, log: (msg: string) => void = console.log): Promise<string[]> {
+/** Apply pending migrations in order. `upTo` (tests) stops after that version. */
+export async function migrate(databaseUrl: string, log: (msg: string) => void = console.log, opts: { upTo?: string } = {}): Promise<string[]> {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   const applied: string[] = [];
@@ -27,6 +28,7 @@ export async function migrate(databaseUrl: string, log: (msg: string) => void = 
     await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
     const done = new Set((await client.query<{ version: string }>("SELECT version FROM schema_migrations")).rows.map((r) => r.version));
     for (const m of listMigrations()) {
+      if (opts.upTo && m.version > opts.upTo) break;
       if (done.has(m.version)) continue;
       log(`applying ${m.version}`);
       await client.query("BEGIN");

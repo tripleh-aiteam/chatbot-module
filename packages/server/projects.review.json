@@ -1,0 +1,108 @@
+{
+  "$comment": "LOCAL REVIEW projects (development only). Verified sign-in with FICTIONAL keys from `npm run auth:dev-setup` (gitignored .data/dev-auth). devOnly: refused when CHATBOT_ENV=production. scripts/dev.mjs loads this file only when those keys exist and sets the env: URLs. rateLimitPerMinute is raised because every fictional review user shares 127.0.0.1 and the review page sends bursts of checks.",
+  "projects": [
+    {
+      "id": "review",
+      "name": "Review: verified sign-in + document permissions",
+      "description": "Fictional company Acme. Users come from the local development identity provider.",
+      "greeting": {
+        "en": "Signed-in review project. Ask about the Acme handbook (fictional)."
+      },
+      "suggestions": [
+        "What are the office hours?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        },
+        "services": [
+          {
+            "id": "review-host-backend",
+            "keys": "file:.data/dev-auth/service.key",
+            "allowDelegation": true,
+            "delegatedRoles": [
+              "contributor"
+            ],
+            "allowGroups": true
+          }
+        ]
+      },
+      "allowBrowserIngest": true,
+      "provider": {
+        "kind": "mock"
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000
+    },
+    {
+      "id": "review-adapter",
+      "name": "Review: upstream search adapter (FAKE upstream)",
+      "description": "Search is delegated to scripts/fake-upstream.mjs, a FAKE stand-in for a project's own search service.",
+      "greeting": {
+        "en": "Adapter review. Answers come from the FAKE upstream, which enforces its own permissions."
+      },
+      "suggestions": [
+        "What is the launch plan?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock"
+      },
+      "rag": {
+        "kind": "http",
+        "url": "env:CHATBOT_REVIEW_UPSTREAM_SEARCH_URL",
+        "accessCheckUrl": "env:CHATBOT_REVIEW_UPSTREAM_ACCESS_URL",
+        "topK": 4,
+        "identity": {
+          "mode": "signed-assertion",
+          "audience": "review-upstream",
+          "alg": "ES256",
+          "signingKey": "file:.data/dev-auth/assertion.private.pem",
+          "ttlSeconds": 60
+        }
+      },
+      "rateLimitPerMinute": 1000
+    }
+  ]
+}

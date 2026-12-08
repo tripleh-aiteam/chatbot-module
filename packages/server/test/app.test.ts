@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { BuiltinRetriever } from "../src/rag/index.js";
 import { ProviderError } from "../src/providers/index.js";
-import { ORIGIN, project, recordingProvider, streamChat, testApp } from "./helpers.js";
+import { ORIGIN, project, recordingProvider, seedShared, streamChat, testApp } from "./helpers.js";
 
 describe("health and project info", () => {
   it("reports memory mode honestly as not durable", async () => {
     const { app } = await testApp();
     const health = (await app.inject("/v1/health")).json();
-    expect(health).toMatchObject({ status: "ok", protocol: "2", persistence: { mode: "memory", durable: false }, projects: ["demo"] });
+    expect(health).toMatchObject({ status: "ok", protocol: "2", persistence: { mode: "memory", durable: false }, projects: ["demo"], auth: { environment: "development", demoProjects: ["demo"] } });
     const info = (await app.inject("/v1/projects/demo")).json();
     expect(info.features).toMatchObject({ streaming: true, rag: true, attachments: true, persistence: { durable: false } });
+    expect(info.auth).toEqual({ mode: "demo", methods: [] });
     expect((await app.inject("/v1/projects/nope")).statusCode).toBe(404);
   });
 });
@@ -17,7 +17,7 @@ describe("health and project info", () => {
 describe("streamed chat", () => {
   it("emits start, citations, tokens, done in order and persists both messages", async () => {
     const { app, storage } = await testApp();
-    await new BuiltinRetriever(storage.knowledge).ingest(project(), { sourceId: "d1", title: "Launch plan", text: "The beta launch is on 15 March." });
+    await seedShared(storage, project(), { sourceId: "d1", title: "Launch plan", text: "The beta launch is on 15 March." });
 
     const { res, events, text } = await streamChat(app, "demo", { message: "When is the beta launch?" }, { "x-chatbot-user": "alice" });
     expect(res.statusCode).toBe(200);
@@ -116,24 +116,24 @@ describe("origins, auth and limits", () => {
     expect(bad.json().error.code).toBe("origin_not_allowed");
   });
 
-  it("requires a bearer token when the project says so", async () => {
-    process.env.TEST_DEMO_TOKENS = "t1,t2";
-    const { app } = await testApp({ projects: [project({ auth: { kind: "bearer", tokens: "env:TEST_DEMO_TOKENS" } })] });
-    expect((await app.inject("/v1/projects/demo")).statusCode).toBe(401);
-    expect((await app.inject({ url: "/v1/projects/demo", headers: { authorization: "Bearer wrong" } })).statusCode).toBe(401);
-    expect((await app.inject({ url: "/v1/projects/demo", headers: { authorization: "Bearer t2" } })).statusCode).toBe(200);
+  it("refuses the removed 2.0 auth kinds (none, bearer) at start", async () => {
+    await expect(testApp({ projects: [project({ auth: { kind: "bearer", tokens: "env:X" } as never })] })).rejects.toThrow(/removed in 2.1/);
+    await expect(testApp({ projects: [project({ auth: { kind: "none" } as never })] })).rejects.toThrow(/removed in 2.1/);
+    await expect(testApp({ projects: [project({ auth: undefined as never })] })).rejects.toThrow(/"auth" is required/);
   });
 
   it("rate-limits per client and project", async () => {
     const { app } = await testApp({ projects: [project({ rateLimitPerMinute: 2 })] });
     const codes = [];
-    for (let i = 0; i < 3; i++) codes.push((await app.inject("/v1/projects/demo")).statusCode);
+    for (let i = 0; i < 3; i++) codes.push((await app.inject("/v1/projects/demo/conversations")).statusCode);
     expect(codes).toEqual([200, 200, 429]);
   });
 
-  it("rejects invalid user ids", async () => {
+  it("rejects invalid demo user ids", async () => {
     const { app } = await testApp();
-    expect((await app.inject({ url: "/v1/projects/demo", headers: { "x-chatbot-user": "a b/../c" } })).statusCode).toBe(400);
+    const res = await app.inject({ url: "/v1/projects/demo/conversations", headers: { "x-chatbot-user": "a b/../c" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBe("invalid_user");
   });
 });
 

@@ -1,9 +1,9 @@
 /** Server settings from environment variables (and the repository's .env when present). Nothing here is project-specific. */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const SERVER_VERSION = "2.0.0";
+export const SERVER_VERSION = "2.1.0";
 
 /** Repository root (packages/server/src -> ../../..). */
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -13,7 +13,14 @@ export interface ServerConfig {
   port: number;
   storage: "postgres" | "memory";
   databaseUrl?: string;
-  projectsFile: string;
+  /** One or more projects files (CHATBOT_PROJECTS_FILE is comma-separated). */
+  projectsFile: string | string[];
+  /**
+   * "production" (the default) refuses demo identity and development keys. "development" must be set explicitly.
+   */
+  environment: "development" | "production";
+  /** Demo (unverified) identity is allowed only when this is true AND environment is development. */
+  allowDemoAuth: boolean;
   attachmentsDir: string;
   maxAttachmentBytes: number;
   /** Origins added to every project's allow-list (the dev script adds the showcase's actual URL). */
@@ -34,12 +41,19 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const port = Number(env.CHATBOT_API_PORT ?? 4311);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`CHATBOT_API_PORT is not a valid port: ${env.CHATBOT_API_PORT}`);
   const fromRoot = (p: string) => (path.isAbsolute(p) ? p : path.join(REPO_ROOT, p));
+  const environment = (env.CHATBOT_ENV ?? "production").trim();
+  if (environment !== "development" && environment !== "production") {
+    throw new Error(`CHATBOT_ENV must be "development" or "production", not "${environment}"`);
+  }
+  const files = (env.CHATBOT_PROJECTS_FILE?.trim() || "packages/server/projects.json").split(",").map((f) => f.trim()).filter(Boolean).map(fromRoot);
   return {
     host: env.CHATBOT_HOST?.trim() || "127.0.0.1",
     port,
     storage,
     databaseUrl: env.DATABASE_URL?.trim() || undefined,
-    projectsFile: fromRoot(env.CHATBOT_PROJECTS_FILE?.trim() || "packages/server/projects.json"),
+    projectsFile: files.length === 1 ? files[0] : files,
+    environment,
+    allowDemoAuth: /^(1|true|yes)$/i.test(env.CHATBOT_ALLOW_DEMO_AUTH?.trim() ?? ""),
     attachmentsDir: fromRoot(env.CHATBOT_ATTACHMENTS_DIR?.trim() || ".data/attachments"),
     maxAttachmentBytes: Math.round(Number(env.CHATBOT_MAX_ATTACHMENT_MB ?? 10) * 1024 * 1024),
     extraOrigins: (env.CHATBOT_EXTRA_ORIGINS ?? "")
@@ -50,9 +64,25 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   };
 }
 
-/** Resolve "env:NAME" references (used in projects.json for secrets) at request time. Plain strings pass through. */
+/**
+ * Resolve secret references used in projects.json: "env:NAME" (environment variable) or "file:path" (a file, relative to
+ * the repository root, for example a mounted secret). Plain strings pass through. Missing values resolve to undefined.
+ */
 export function resolveSecret(value: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!value) return undefined;
   if (value.startsWith("env:")) return env[value.slice(4)] || undefined;
+  if (value.startsWith("file:")) {
+    const file = path.isAbsolute(value.slice(5)) ? value.slice(5) : path.join(REPO_ROOT, value.slice(5));
+    try {
+      return readFileSync(file, "utf8").trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
   return value;
+}
+
+/** Resolve a path from projects.json (relative to the repository root). */
+export function repoPath(p: string): string {
+  return path.isAbsolute(p) ? p : path.join(REPO_ROOT, p);
 }

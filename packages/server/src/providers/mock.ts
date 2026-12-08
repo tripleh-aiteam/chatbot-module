@@ -2,6 +2,7 @@
  * Deterministic mock provider: no network, no API key, same input -> same output.
  * Used for local development, the showcase, and automated tests. Its replies say clearly that no model was called.
  */
+import { WITHHELD_ANSWER } from "../history.js";
 import type { ChatProvider, ProviderChunk, ProviderInput } from "./types.js";
 
 export class MockProvider implements ChatProvider {
@@ -40,6 +41,16 @@ export function mockReply(input: ProviderInput): string {
   if (/\blong\b|길게/i.test(q)) {
     // a predictable long answer, useful for trying Stop and scrolling
     for (let i = 1; i <= 8; i++) lines.push(ko ? `${i}. 긴 답변을 시험하기 위한 고정된 문장입니다.` : `${i}. This is a fixed sentence that makes the answer long enough to try Stop and scrolling.`);
+  }
+  const earlier = input.history.filter((m) => m.role === "assistant");
+  if (earlier.length) {
+    // Reports what the model was given, without repeating it: lets reviewers see history protection work.
+    const withheld = earlier.filter((m) => m.content === WITHHELD_ANSWER).length;
+    lines.push(
+      ko
+        ? `(이전 답변 ${earlier.length}개가 모델에 전달되었습니다. 그중 ${withheld}개는 더 이상 접근할 수 없는 출처 때문에 가려졌습니다.)`
+        : `(Earlier answers sent to the model: ${earlier.length}; withheld because a source is no longer available: ${withheld}.)`,
+    );
   }
   lines.push(ko ? "(결정적 모의 공급자: 실제 모델을 호출하지 않았습니다.)" : "(Deterministic mock provider: no model was called.)");
   return lines.join("\n");

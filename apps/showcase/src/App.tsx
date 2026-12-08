@@ -26,7 +26,7 @@ export function App() {
         <label>
           Project{" "}
           <select data-testid="project-select" value={projectId} onChange={(e) => setProjectId(e.target.value)} style={input}>
-            {(health?.projects ?? ["showcase"]).map((id) => (
+            {(health?.auth?.demoProjects ?? health?.projects ?? ["showcase"]).map((id) => (
               <option key={id} value={id}>
                 {id}
               </option>
@@ -75,7 +75,16 @@ function StatusBar({ health, error }: { health: HealthResponse | null; error: st
   return (
     <p data-testid="status-bar" style={{ ...banner, borderColor: durable ? "#1F9D55" : "#C77700" }}>
       API {API_URL} · version {health.version} · protocol v{health.protocol} ·{" "}
-      <strong data-testid="persistence-mode">{durable ? "PostgreSQL (durable)" : "MEMORY DEMO: nothing is saved when the API stops"}</strong>
+      <strong data-testid="persistence-mode">{durable ? "PostgreSQL (durable)" : "MEMORY DEMO: nothing is saved when the API stops"}</strong> ·{" "}
+      <span data-testid="auth-mode">
+        environment {health.auth?.environment ?? "?"} · these demo projects use an <strong>unverified demo identity</strong> (development only)
+      </span>
+      {import.meta.env.VITE_DEV_IDP_URL ? (
+        <>
+          {" "}
+          · <a href="/review.html" data-testid="review-link">Security review pages (signed-in fictional users)</a>
+        </>
+      ) : null}
     </p>
   );
 }

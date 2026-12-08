@@ -15,7 +15,10 @@ import {
   type ChatResponse,
   type Citation,
   type Conversation,
+  type DocumentInfo,
+  type DocumentVisibility,
   type ErrorBody,
+  type Identity,
   type HealthResponse,
   type Message,
   type ProjectInfo,
@@ -24,12 +27,27 @@ import {
 
 export * from "../protocol/index.js";
 
+/**
+ * Returns a short-lived user access token from the HOST application (its sign-in session), or null when signed out.
+ * `forceRefresh` asks for a new token after the server said the current one is no longer valid.
+ */
+export type TokenProvider = (opts: { forceRefresh: boolean }) => string | null | undefined | Promise<string | null | undefined>;
+
 export interface ChatClientOptions {
   /** Backend base URL, for example "http://127.0.0.1:4311". */
   baseUrl: string;
   /** Project this client talks to, for example "digital-twin". */
   projectId: string;
-  /** Host application's user id, sent as the x-chatbot-user header. Identification only. */
+  /**
+   * Verified projects: the token callback. Each request asks it for the current token and sends
+   * `Authorization: Bearer <token>`. Read requests that get 401 ask once more with forceRefresh and retry; chat and
+   * other writes are NEVER repeated automatically (the app decides, after the user reconnects).
+   */
+  getToken?: TokenProvider;
+  /**
+   * Demo projects only: a user id sent as x-chatbot-user. It is not authentication; verified projects ignore it. It is
+   * not sent when getToken is set. With getToken it is only used to keep per-user local state apart.
+   */
   userId?: string;
   /** Extra headers per request, for example the host app's own session token. Never put server keys here. */
   headers?: () => Record<string, string> | Promise<Record<string, string>>;
@@ -63,6 +81,16 @@ export class ChatbotError extends Error {
     super(message);
     this.name = "ChatbotError";
   }
+
+  /** The server needs a (new) sign-in: show a reconnect state, do not retry the same request on your own. */
+  get authRequired(): boolean {
+    return this.status === 401;
+  }
+
+  /** Signed in, but not allowed (for example not a member of the project). */
+  get forbidden(): boolean {
+    return this.status === 403;
+  }
 }
 
 export class ChatClient {
@@ -82,19 +110,34 @@ export class ChatClient {
     return `${this.baseUrl}/v1/projects/${encodeURIComponent(this.projectId)}${path}`;
   }
 
-  private async headers(extra?: Record<string, string>): Promise<Record<string, string>> {
+  private async headers(extra?: Record<string, string>, forceRefresh = false): Promise<Record<string, string>> {
     const h: Record<string, string> = { ...(await this.options.headers?.()), ...extra };
-    if (this.options.userId) h[USER_HEADER] = this.options.userId;
+    if (this.options.getToken) {
+      const token = await this.options.getToken({ forceRefresh });
+      if (token) h.authorization = `Bearer ${token}`;
+    } else if (this.options.userId) {
+      h[USER_HEADER] = this.options.userId;
+    }
     return h;
+  }
+
+  /** Ask the host for a fresh token (after a reconnect). Returns true when one was obtained. */
+  async refreshToken(): Promise<boolean> {
+    return !!(await this.options.getToken?.({ forceRefresh: true }));
   }
 
   private async json<T>(url: string, init: RequestInit = {}): Promise<T> {
     const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
-    const res = await this.fetchImpl(url, {
-      ...init,
-      headers: await this.headers(init.body && !isForm ? { "content-type": "application/json" } : undefined),
-    });
+    const contentType = init.body && !isForm ? { "content-type": "application/json" } : undefined;
+    const method = (init.method ?? "GET").toUpperCase();
+    let res = await this.fetchImpl(url, { ...init, headers: await this.headers(contentType) });
+    // Only idempotent reads are retried, once, with a refreshed token. Writes are never repeated automatically.
+    if (res.status === 401 && method === "GET" && this.options.getToken) {
+      await res.body?.cancel().catch(() => undefined);
+      res = await this.fetchImpl(url, { ...init, headers: await this.headers(contentType, true) });
+    }
     if (!res.ok) throw await toError(res);
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }
 
@@ -126,6 +169,38 @@ export class ChatClient {
     return this.json(this.projectPath("/attachments"), { method: "POST", body: form });
   }
 
+  /** Who the server verified this client as. */
+  me(): Promise<Identity> {
+    return this.json(this.projectPath("/me"));
+  }
+
+  /** Knowledge the caller may read (built-in store). */
+  listDocuments(): Promise<DocumentInfo[]> {
+    return this.json<{ documents: DocumentInfo[] }>(this.projectPath("/documents")).then((r) => r.documents);
+  }
+
+  /** Opens a source; the server re-checks access every time (404 when not allowed or gone). */
+  openDocument(id: string): Promise<DocumentInfo> {
+    return this.json(this.projectPath(`/documents/${encodeURIComponent(id)}`));
+  }
+
+  /** Add or replace one of YOUR documents. New documents are private unless you ask (and may) share them. */
+  addDocument(doc: { sourceId?: string; title: string; text: string; url?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] }): Promise<DocumentInfo> {
+    return this.json(this.projectPath("/documents"), { method: "POST", body: JSON.stringify(doc) });
+  }
+
+  setDocumentAccess(id: string, access: { visibility: DocumentVisibility; users?: string[]; groups?: string[] }): Promise<DocumentInfo> {
+    return this.json(this.projectPath(`/documents/${encodeURIComponent(id)}/access`), { method: "PATCH", body: JSON.stringify(access) });
+  }
+
+  deleteDocument(id: string): Promise<void> {
+    return this.json(this.projectPath(`/documents/${encodeURIComponent(id)}`), { method: "DELETE" });
+  }
+
+  search(query: string): Promise<Citation[]> {
+    return this.json<{ results: Citation[] }>(this.projectPath("/search"), { method: "POST", body: JSON.stringify({ query }) }).then((r) => r.results);
+  }
+
   /** Single-shot answer (no streaming). */
   send(request: ChatRequest): Promise<ChatResponse> {
     return this.json(this.projectPath("/chat"), { method: "POST", body: JSON.stringify(request) });
@@ -145,10 +220,12 @@ export class ChatClient {
       finishReason: "stop",
     };
     let res: Response;
+    // The token is taken once, before sending. A 401 answer means nothing was generated; the request is NOT retried here.
+    const headers = await this.headers({ "content-type": "application/json", accept: "text/event-stream" });
     try {
       res = await this.fetchImpl(this.projectPath("/chat/stream"), {
         method: "POST",
-        headers: await this.headers({ "content-type": "application/json", accept: "text/event-stream" }),
+        headers,
         body: JSON.stringify(request),
         signal,
       });

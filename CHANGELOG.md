@@ -24,6 +24,63 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.1.0] — 2026-12-08
+
+### Verified identity and permission-aware knowledge
+
+The server fails closed until a project declares its auth. See [MIGRATION.md](MIGRATION.md#20---21-verified-identity-and-document-permissions).
+
+#### Identity
+- **JWT verification with `jose`:**
+  - public key, JWKS file or remote JWKS (bounded cache, rotation without restart);
+  - an allowlist of asymmetric algorithms;
+  - `iss`, `aud`, `exp`, `nbf` and `sub` checks;
+  - project membership taken from the token, not the URL.
+- **Trusted host backend.** Project-scoped service keys, optional delegation (`x-chatbot-on-behalf-of`), refused
+  from browsers.
+- **Demo identity is development-only:**
+  - it needs `CHATBOT_ENV=development` and `CHATBOT_ALLOW_DEMO_AUTH=true`, and `CHATBOT_ENV` defaults to
+    `production`;
+  - it is labelled in `/v1/health`, `ProjectInfo` and the chat panel.
+- **Status codes.** 401 and 403 are now separate (with `WWW-Authenticate`). 404 is used for records you may not
+  read.
+
+#### Knowledge permissions
+- **Visibility levels:** `private` (default), `restricted` (users/groups), `project` (publish role), and
+  `unclassified` for legacy rows.
+- **Source ids are unique per owner namespace,** so nobody can overwrite someone else's document.
+- **Retrieval filters before ranking and top-k:** vector, keyword and RRF in PostgreSQL and memory alike.
+  Citations and previews follow the same rule, and every open is re-checked.
+- **New endpoints:** `GET /me`, `GET /documents`, `GET /documents/:id`, `PATCH /documents/:id/access` and
+  `DELETE /documents/:id`.
+
+#### History after revocation or deletion
+- **Answers record their dependencies,** inherited through the history.
+- **Answers whose sources are no longer readable are withheld** from future model input. Stored text stays;
+  citations are marked `available: false`.
+
+#### HTTP adapters
+- **Signed assertion.** The server signs a short-lived assertion for each upstream (audience-bound); browser
+  tokens are never forwarded.
+- **Optional `accessCheckUrl`.**
+- **Fail closed** (503 `knowledge_unavailable`) with no project-wide fallback.
+- **The FastAPI example verifies assertions** with PyJWT.
+
+#### Clients
+- **`getToken` callback** for `ChatClient`, React (`ChatPanel`, `ChatWidget`, `useChat`) and the embed
+  (`getToken`, `data-token-function`).
+- **Reconnect state after 401.** Chat is never retried automatically, and the unsent text returns to the input.
+- **Message queue:** type and send while an answer streams; messages are sent one at a time, in order, and can be
+  removed.
+
+#### Migration and tooling
+- **Migration `002_identity_permissions`** keeps legacy conversations unreachable, classifies only the known
+  fixtures, and fails closed for everything else. Operators classify the rest with `npm run db:classify`.
+- **`npm run auth:dev-setup`** creates the fictional development keys explicitly; nothing is generated at
+  startup.
+- **Local review pages** (`/review.html`) use fictional users, the local dev IdP and a FAKE upstream.
+- **`env:NAME` references** are now accepted for upstream URLs in project files.
+
 ## [2.0.0] — 2026-12-07
 
 ### Reusable, project-aware chatbot platform (breaking)

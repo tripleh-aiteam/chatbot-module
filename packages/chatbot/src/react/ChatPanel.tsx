@@ -42,6 +42,15 @@ const TEXT = {
     failedProject: "This chatbot is not available right now.",
     uploading: "Uploading…",
     remove: "Remove",
+    demoIdentity: "Demo identity: not signed in",
+    authRequired: "Your session has ended. Sign in again, then press Reconnect. Unsent text was kept; nothing was re-sent.",
+    reconnect: "Reconnect",
+    reconnectFailed: "Still not signed in.",
+    queued: "Queued",
+    queuedHint: "Sent in order after the current answer.",
+    queuePaused: "Paused until you reconnect.",
+    clearQueue: "Clear",
+    queueFull: "The queue is full. Wait for an answer or remove a queued message.",
   },
   ko: {
     placeholder: "메시지를 입력하세요…",
@@ -56,6 +65,15 @@ const TEXT = {
     failedProject: "지금은 챗봇을 사용할 수 없습니다.",
     uploading: "업로드 중…",
     remove: "삭제",
+    demoIdentity: "데모 신원: 로그인하지 않음",
+    authRequired: "세션이 끝났습니다. 다시 로그인한 뒤 다시 연결을 누르세요. 보내지 못한 글은 남겨 두었고 자동으로 다시 보내지 않았습니다.",
+    reconnect: "다시 연결",
+    reconnectFailed: "아직 로그인되지 않았습니다.",
+    queued: "대기 중",
+    queuedHint: "현재 답변이 끝나면 순서대로 보냅니다.",
+    queuePaused: "다시 연결할 때까지 일시 중지됨.",
+    clearQueue: "모두 지우기",
+    queueFull: "대기열이 가득 찼습니다. 답변을 기다리거나 대기 중인 메시지를 지우세요.",
   },
 } as const;
 
@@ -69,23 +87,44 @@ export function ChatPanel(props: ChatPanelProps) {
   const [pending, setPending] = useState<AttachmentRef[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [reconnectFailed, setReconnectFailed] = useState(false);
+  const [queueFull, setQueueFull] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // A message refused because the session ended goes back into the input: the user decides whether to send it again.
+  useEffect(() => {
+    if (chat.unsentText !== null) {
+      setInput((cur) => cur || chat.unsentText!);
+      chat.takeUnsent();
+    }
+  }, [chat.unsentText, chat.takeUnsent]);
+
+  async function reconnect() {
+    setReconnectFailed(!(await chat.reconnect()));
+  }
 
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [chat.turns]);
 
+  // While an answer streams, Enter/Send queues the message (it is sent after the current answer, in order).
   function submit(e?: FormEvent) {
     e?.preventDefault();
-    if (chat.busy) return;
     const text = input;
     const files = pending;
     if (!text.trim() && !files.length) return;
+    if (!chat.busy && !chat.queue.length && chat.authRequired) return;
+    if (chat.queue.length >= (chatOptions.maxQueue ?? 10) && (chat.busy || chat.queue.length)) return setQueueFull(true);
+    setQueueFull(false);
     setInput("");
     setPending([]);
     void chat.send(text, files);
+  }
+
+  function sendChip(text: string) {
+    void chat.send(text).then((r) => setQueueFull(r === "full"));
   }
 
   async function onFile(file: File | undefined) {
@@ -153,6 +192,11 @@ export function ChatPanel(props: ChatPanelProps) {
             {persistence.durable ? t.saved : t.demo}
           </span>
         )}
+        {chat.project?.auth?.mode === "demo" && (
+          <span data-testid="chatbot-demo-identity" title="This project runs with unverified demo identity (development only)" style={{ fontSize: 11, padding: "2px 8px", borderRadius: 999, border: "1px solid #C77700" }}>
+            {t.demoIdentity}
+          </span>
+        )}
         <button type="button" onClick={chat.reset} style={ghostButton}>
           {t.newChat}
         </button>
@@ -161,18 +205,27 @@ export function ChatPanel(props: ChatPanelProps) {
 
       <div ref={listRef} role="log" aria-live="polite" style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
         {chat.projectError && <p role="alert">{t.failedProject} ({chat.projectError})</p>}
+        {chat.authRequired && (
+          <div role="alert" data-testid="chatbot-auth-required" style={{ border: "1px solid #C77700", borderRadius: 8, padding: "8px 10px", background: "#FFF8EC" }}>
+            <p style={{ margin: "0 0 6px" }}>{t.authRequired}</p>
+            <button type="button" data-testid="chatbot-reconnect" onClick={() => void reconnect()} style={ghostButton}>
+              {t.reconnect}
+            </button>
+            {reconnectFailed && <span style={{ marginLeft: 8 }}>{t.reconnectFailed}</span>}
+          </div>
+        )}
         {!chat.turns.length && greeting && <Bubble role="assistant">{greeting}</Bubble>}
         {!chat.turns.length && chat.project?.suggestions?.length ? (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {chat.project.suggestions.map((s) => (
-              <button key={s} type="button" style={chipButton} onClick={() => void chat.send(s)} disabled={chat.busy}>
+              <button key={s} type="button" style={chipButton} onClick={() => sendChip(s)}>
                 {s}
               </button>
             ))}
           </div>
         ) : null}
         {chat.turns.map((turn) => (
-          <TurnView key={turn.id} turn={turn} t={t} primary={primary} onAction={runAction} onReply={(r) => void chat.send(r)} />
+          <TurnView key={turn.id} turn={turn} t={t} primary={primary} onAction={runAction} onReply={sendChip} />
         ))}
       </div>
 
@@ -188,6 +241,33 @@ export function ChatPanel(props: ChatPanelProps) {
           ))}
           {uploading && <span style={chipStatic}>{t.uploading}</span>}
           {uploadError && <span role="alert" style={{ ...chipStatic, borderColor: "#D64545" }}>{uploadError}</span>}
+        </div>
+      )}
+
+      {(chat.queue.length > 0 || queueFull) && (
+        <div data-testid="chatbot-queue" aria-live="polite" style={{ padding: "6px 14px", borderTop: "1px solid #E6E8EC", display: "flex", flexDirection: "column", gap: 4 }}>
+          {chat.queue.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#5B6270" }}>
+              <strong>
+                {t.queued} ({chat.queue.length})
+              </strong>
+              <span style={{ flex: 1 }}>{chat.authRequired ? t.queuePaused : t.queuedHint}</span>
+              <button type="button" data-testid="chatbot-queue-clear" style={linkButton} onClick={() => { chat.clearQueue(); setQueueFull(false); }}>
+                {t.clearQueue}
+              </button>
+            </div>
+          )}
+          {chat.queue.map((q) => (
+            <div key={q.id} data-testid="chatbot-queued-item" style={{ ...chipStatic, display: "flex", gap: 6, borderRadius: 8, alignItems: "center" }}>
+              <span style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {q.text || q.attachments.map((a) => `📎 ${a.name}`).join(" ")}
+              </span>
+              <button type="button" aria-label={`${t.remove} ${q.text}`} style={linkButton} onClick={() => { chat.dequeue(q.id); setQueueFull(false); }}>
+                ×
+              </button>
+            </div>
+          ))}
+          {queueFull && <span role="alert" style={{ fontSize: 12, color: "#D64545" }}>{t.queueFull}</span>}
         </div>
       )}
 
@@ -215,15 +295,19 @@ export function ChatPanel(props: ChatPanelProps) {
           }}
           style={{ flex: 1, resize: "none", padding: "8px 10px", border: "1px solid #E6E8EC", borderRadius: 8, font: "inherit" }}
         />
-        {chat.busy ? (
+        {chat.busy && (
           <button type="button" data-testid="chatbot-stop" onClick={chat.stop} style={{ ...primaryButton, background: "#5B6270" }}>
             {t.stop}
           </button>
-        ) : (
-          <button type="submit" data-testid="chatbot-send" style={{ ...primaryButton, background: primary }} disabled={!input.trim() && !pending.length}>
-            {t.send}
-          </button>
         )}
+        <button
+          type="submit"
+          data-testid="chatbot-send"
+          style={{ ...primaryButton, background: primary }}
+          disabled={(chat.authRequired && !chat.busy) || (!input.trim() && !pending.length)}
+        >
+          {t.send}
+        </button>
       </form>
     </section>
   );
