@@ -61,6 +61,20 @@ Users can keep sending while an answer is generated. The server, not the browser
   are ignored. English and Korean text.
 - Reconnect checks with the server (`/me`) that the caller is accepted again; it sends nothing.
 
+#### Installable packages and external consumers
+- `npm run pack:check`: clean builds, `npm pack`, and an inspection of what is inside each tarball.
+- `@triple-h/chatbot-server` has a command line, `chatbot-server start | migrate | seed | classify`, a package
+  README and `projects.example.json`. Installed as a package, relative paths (`.env`, projects file, `file:` keys,
+  attachments) resolve from the current directory or `CHATBOT_BASE_DIR`, never from inside `node_modules`. Inside
+  this repository nothing changes.
+- `npm run external:check`: fictional React 19, React 18, plain-HTML, headless and backend apps outside the
+  repository install only the tarballs and pass browser and headless checks (`examples/consumers`, `e2e-external`).
+- Embed: inherited host-page styles (font size, colour, letter-spacing, text-transform…) no longer leak into the
+  Shadow DOM (`:host { all: initial }`). Found by the external HTML check.
+- `ChatWidget` close button has `data-testid="chatbot-close"`. The mock provider offers a `ui_command` button for
+  "run command NAME" (development and tests).
+- Docs: `docs/QUICKSTART.md`, `docs/PUBLISHING.md`; the checklist now tracks the whole product backlog.
+
 #### Independent product scope
 - The module is built and verified on its own. Demo projects and adapter examples are now clearly FICTIONAL host
   applications (`example-workspace`, `example-docs`, `example-records`, `example-meetings`, …); no real

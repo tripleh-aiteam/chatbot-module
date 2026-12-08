@@ -1,4 +1,4 @@
-/** Fastify application for the v2 protocol (and legacy 1.x compatibility routes). See packages/chatbot/src/protocol. */
+/** Fastify application for the v2 protocol (and legacy 1.x compatibility routes). See docs/PROTOCOL.md and @triple-h/chatbot/protocol. */
 import { randomUUID } from "node:crypto";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";

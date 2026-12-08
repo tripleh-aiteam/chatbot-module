@@ -96,6 +96,9 @@ mock provider in development.
 
 ## 7. Putting it on a page
 
+Install from the packed tarballs: [QUICKSTART.md](QUICKSTART.md). Verified outside the repository with fictional apps
+(`npm run external:check`).
+
 - React: `ChatPanel`, `ChatWidget` or `useChat` from `@triple-h/chatbot/react`.
 - Any page: the universal embed (`chatbot-embed.js`, Shadow DOM) — [examples/embed.html](../examples/embed.html).
 - Headless: `ChatClient` — [examples/headless-node.mjs](../examples/headless-node.mjs),

@@ -1,0 +1,30 @@
+{
+  "$comment": "FICTIONAL project for the external-consumer check. Runs with CHATBOT_ENV=production: verified JWTs only, no demo identity, no fault injection.",
+  "projects": [
+    {
+      "id": "external-demo",
+      "name": "External demo assistant",
+      "description": "Fictional project used to prove the packages work outside the repository.",
+      "greeting": { "en": "Hello from the external demo. Ask about the Lumen kettle, say \"open /orders\" or \"run command refresh_dashboard\"." },
+      "suggestions": ["How long is the Lumen kettle warranty?", "help"],
+      "allowedOrigins": ["http://127.0.0.1:4510", "http://127.0.0.1:4520", "http://127.0.0.1:4530"],
+      "auth": {
+        "kind": "verified",
+        "tenant": "example-tenant",
+        "jwt": {
+          "issuer": "https://idp.example.invalid",
+          "audience": "example-chatbot",
+          "algorithms": ["ES256"],
+          "publicKey": "file:keys/idp.public.pem",
+          "maxTokenAgeSeconds": 3600
+        }
+      },
+      "provider": { "kind": "mock", "delayMs": 60 },
+      "rag": { "kind": "builtin", "topK": 4 },
+      "attachments": { "enabled": false },
+      "knowledge": { "ingestRoles": ["admin"], "publishRoles": ["admin"] },
+      "rateLimitPerMinute": 600,
+      "queue": { "maxPending": 10 }
+    }
+  ]
+}

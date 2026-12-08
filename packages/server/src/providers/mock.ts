@@ -82,6 +82,9 @@ function mockActions(input: ProviderInput): unknown[] {
   const out: unknown[] = [];
   const open = /\bopen\s+(\/[\w\-/]*)/i.exec(input.query);
   if (open) out.push({ type: "navigate", to: open[1], label: `Open ${open[1]}` });
+  // "run command NAME": a ui_command button, so host apps can try their registered commands (runs only on click)
+  const run = /\brun command ([a-z][a-z0-9_]{0,63})\b/i.exec(input.query);
+  if (run) out.push({ type: "ui_command", command: run[1].toLowerCase(), label: `Run ${run[1].toLowerCase()}` });
   if (/\bhelp\b|도움/i.test(input.query) && input.project.suggestions?.length) {
     out.push({ type: "suggest_replies", replies: input.project.suggestions.slice(0, 3) });
   }

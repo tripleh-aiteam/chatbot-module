@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { IN_WORKSPACE } from "../config.js";
 
 const LOCK_ID = 4311_2000;
 
@@ -56,8 +57,8 @@ export async function assertMigrated(pool: pg.Pool): Promise<void> {
     done = new Set((await pool.query<{ version: string }>("SELECT version FROM schema_migrations")).rows.map((r) => r.version));
   } catch (e) {
     const msg = (e as Error).message;
-    if (/schema_migrations/.test(msg)) throw new Error("The database has no schema yet. Run: npm run db:migrate");
-    throw new Error(`Could not reach PostgreSQL: ${msg}. Start it with: npm run db:up`);
+    if (/schema_migrations/.test(msg)) throw new Error(`The database has no schema yet. Run: ${IN_WORKSPACE ? "npm run db:migrate" : "chatbot-server migrate"}`);
+    throw new Error(`Could not reach PostgreSQL: ${msg}.${IN_WORKSPACE ? " Start it with: npm run db:up" : " Check DATABASE_URL."}`);
   }
   const missing = listMigrations().filter((m) => !done.has(m.version));
   if (missing.length) throw new Error(`Pending migrations: ${missing.map((m) => m.version).join(", ")}. Run: npm run db:migrate`);

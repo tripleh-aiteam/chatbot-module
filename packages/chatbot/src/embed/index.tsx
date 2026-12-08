@@ -59,6 +59,14 @@ export function mount(options: EmbedOptions): EmbedHandle {
     created = true;
   }
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+  // Inherited host-page styles (font size, colour, letter-spacing, text-transform, line-height…) cross a Shadow DOM
+  // boundary; reset them on the shadow host. The page's own rules for the host element itself still win (layout).
+  if (!shadow.querySelector("style[data-triple-h-chatbot]")) {
+    const reset = document.createElement("style");
+    reset.setAttribute("data-triple-h-chatbot", "");
+    reset.textContent = ":host{all:initial;display:block}";
+    shadow.appendChild(reset);
+  }
   const container = document.createElement("div");
   if (mode === "panel") container.style.cssText = "height:100%;display:flex;flex-direction:column";
   shadow.appendChild(container);

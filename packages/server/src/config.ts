@@ -5,8 +5,23 @@ import { fileURLToPath } from "node:url";
 
 export const SERVER_VERSION = "2.2.0";
 
-/** Repository root (packages/server/src -> ../../..). */
-export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+/** This package's directory (src/ or dist/ -> ..). */
+const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const WORKSPACE_ROOT = path.resolve(PACKAGE_DIR, "../..");
+/** True when running from this repository's workspace (packages/server), false when installed from the package. */
+export const IN_WORKSPACE =
+  path.basename(path.dirname(PACKAGE_DIR)) === "packages" && existsSync(path.join(WORKSPACE_ROOT, "packages", "server", "package.json"));
+
+/**
+ * Base directory for relative paths (.env, projects files, "file:" secrets, attachments):
+ * CHATBOT_BASE_DIR when set; inside this repository, the repository root (as before); installed as a package, the
+ * current working directory (the consumer's own folder). Never a path inside node_modules.
+ */
+export const REPO_ROOT = process.env.CHATBOT_BASE_DIR?.trim()
+  ? path.resolve(process.env.CHATBOT_BASE_DIR.trim())
+  : IN_WORKSPACE
+    ? WORKSPACE_ROOT
+    : process.cwd();
 
 export interface ServerConfig {
   host: string;
@@ -45,7 +60,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (environment !== "development" && environment !== "production") {
     throw new Error(`CHATBOT_ENV must be "development" or "production", not "${environment}"`);
   }
-  const files = (env.CHATBOT_PROJECTS_FILE?.trim() || "packages/server/projects.json").split(",").map((f) => f.trim()).filter(Boolean).map(fromRoot);
+  const files = (env.CHATBOT_PROJECTS_FILE?.trim() || (IN_WORKSPACE ? "packages/server/projects.json" : "projects.json")).split(",").map((f) => f.trim()).filter(Boolean).map(fromRoot);
   return {
     host: env.CHATBOT_HOST?.trim() || "127.0.0.1",
     port,
@@ -82,7 +97,7 @@ export function resolveSecret(value: string | undefined, env: NodeJS.ProcessEnv 
   return value;
 }
 
-/** Resolve a path from projects.json (relative to the repository root). */
+/** Resolve a path from projects.json (relative to the base directory, see REPO_ROOT). */
 export function repoPath(p: string): string {
   return path.isAbsolute(p) ? p : path.join(REPO_ROOT, p);
 }

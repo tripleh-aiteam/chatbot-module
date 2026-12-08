@@ -16,7 +16,9 @@ export function registerQueueRoutes(app: FastifyInstance, withPrincipal: Pre, qu
   const pre = { preHandler: withPrincipal as never };
   // Open event streams end when the server closes (graceful shutdown must not wait for clients to disconnect).
   const open = new Set<() => void>();
+  let closing = false;
   app.addHook("preClose", async () => {
+    closing = true;
     for (const end of [...open]) end();
   });
 
@@ -158,6 +160,8 @@ export function registerQueueRoutes(app: FastifyInstance, withPrincipal: Pre, qu
       open.delete(end);
       cleanup();
     });
+    // a stream that was still being authorized when shutdown began must not keep the server open
+    if (closing) end();
     await sendSnapshot();
   });
 }

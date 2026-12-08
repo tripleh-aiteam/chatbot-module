@@ -92,6 +92,9 @@ the manual steps.
 | `npm test` | Unit and integration tests (Vitest). PostgreSQL tests run when `TEST_DATABASE_URL` is set |
 | `npm run test:live` | Opt-in: real local models through Ollama (`gemma3:4b` + `bge-m3` by default; `LIVE_OLLAMA_URL`, `LIVE_CHAT_MODEL`, `LIVE_EMBED_MODEL`) |
 | `npm run test:examples` | Opt-in: the HTTP adapters against the example FastAPI service (needs Python with fastapi, uvicorn, pyjwt[crypto]) |
+| `npm run pack:check` | Clean build + `npm pack` of both packages into `.data/pack`, then inspect the tarball contents (publishes nothing) |
+| `npm run external:check` | Install the tarballs into fresh apps **outside** the repository (React 19, React 18, plain HTML, headless, reference backend) and test them; `-- --keep` leaves them running |
+| `npm run external:serve` | Start the already-installed external apps again (React 4510, React 18 4530, HTML 4520, API 4511, fictional sign-in 4513) |
 | `npm run test:e2e` | Playwright tests against a real API + showcase on 4320/4321 (`E2E_STORAGE=postgres` for the database) |
 | `npm run verify` | Runs, in order: typecheck, tests, build, e2e (memory), then PostgreSQL up/migrate/seed, database tests and e2e (postgres) |
 | `npm run db:up` / `db:down` | Start / stop the development database (`docker-compose.yml`) |
@@ -101,6 +104,9 @@ the manual steps.
 | `npm run auth:dev-setup` | Create FICTIONAL development sign-in keys for the review pages (refuses production; `--force` replaces) |
 
 ## Use it in a project
+
+Step by step, from the packed tarballs: [docs/QUICKSTART.md](docs/QUICKSTART.md). The packages are not on a registry
+yet ([docs/PUBLISHING.md](docs/PUBLISHING.md)).
 
 ```tsx
 // React host (verified project): a short-lived token from your own sign-in
@@ -124,6 +130,8 @@ await client.stream({ message: "Summarise the memo" }, { onToken: (d) => render(
 
 ## Documentation
 
+- [docs/QUICKSTART.md](docs/QUICKSTART.md): install the tarballs and connect a backend, identity, React, plain HTML or headless code.
+- [docs/PUBLISHING.md](docs/PUBLISHING.md): registry publication is a separate decision (licence, registry, scope ownership).
 - [docs/CONSUMER_CONTRACT.md](docs/CONSUMER_CONTRACT.md): what a consuming application must supply, and the two verification levels (example service vs. real application).
 - [INTEGRATION.md](INTEGRATION.md): adding a project, providers, adapters to existing backends, React, embed, headless.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): the v2 HTTP + SSE protocol, including the message queue.

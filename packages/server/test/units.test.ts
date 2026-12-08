@@ -1,3 +1,4 @@
+import { sanitizeAction } from "@triple-h/chatbot/protocol";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,6 +43,13 @@ describe("mock provider", () => {
     const actions: unknown[] = [];
     for await (const c of new MockProvider(0).stream(input("open /meetings"), new AbortController().signal)) if (c.type === "action") actions.push(c.action);
     expect(actions).toEqual([{ type: "navigate", to: "/meetings", label: "Open /meetings" }]);
+  });
+
+  it("proposes a ui_command for 'run command NAME' (lower-case, accepted by the client sanitizer)", async () => {
+    const actions: unknown[] = [];
+    for await (const c of new MockProvider(0).stream(input("please Run Command Refresh_Dashboard now"), new AbortController().signal)) if (c.type === "action") actions.push(c.action);
+    expect(actions).toEqual([{ type: "ui_command", command: "refresh_dashboard", label: "Run refresh_dashboard" }]);
+    expect(sanitizeAction(actions[0])).toMatchObject({ type: "ui_command", command: "refresh_dashboard" });
   });
 });
 

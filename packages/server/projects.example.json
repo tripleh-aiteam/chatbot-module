@@ -1,0 +1,31 @@
+{
+  "$comment": "FICTIONAL example project for @triple-h/chatbot-server. Copy to ./projects.json and replace every value: origins, issuer, audience, key, tenant and provider. Paths are relative to the current directory (or CHATBOT_BASE_DIR).",
+  "projects": [
+    {
+      "id": "example-app",
+      "name": "Example App assistant",
+      "description": "A fictional application used to show the configuration a host application must supply.",
+      "greeting": { "en": "Hello! Ask me anything about Example App." },
+      "suggestions": ["What can you do?", "help"],
+      "allowedOrigins": ["http://127.0.0.1:5173", "http://localhost:5173"],
+      "auth": {
+        "kind": "verified",
+        "tenant": "example-tenant",
+        "jwt": {
+          "issuer": "https://idp.example.invalid",
+          "audience": "example-chatbot",
+          "algorithms": ["ES256"],
+          "publicKey": "file:keys/idp.public.pem",
+          "maxTokenAgeSeconds": 3600
+        }
+      },
+      "provider": { "kind": "mock", "delayMs": 40 },
+      "rag": { "kind": "builtin", "topK": 4 },
+      "attachments": { "enabled": false },
+      "knowledge": { "ingestRoles": ["contributor", "admin"], "publishRoles": ["admin"] },
+      "allowBrowserIngest": false,
+      "rateLimitPerMinute": 120,
+      "queue": { "maxPending": 10 }
+    }
+  ]
+}

@@ -41,14 +41,15 @@
     "./dist/embed/*"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && vite build --config vite.embed.config.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json && vite build --config vite.embed.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build"
   },
   "files": [
     "dist",
     "src",
-    "README.md",
-    "CHANGELOG.md"
+    "README.md"
   ],
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",
@@ -73,5 +74,13 @@
     "vite": "^8.4.1"
   },
   "license": "UNLICENSED",
-  "private": true
+  "private": true,
+  "engines": {
+    "node": ">=20.11"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tripleh-aiteam/chatbot-module.git",
+    "directory": "packages/chatbot"
+  }
 }

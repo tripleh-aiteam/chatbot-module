@@ -136,25 +136,58 @@ Server tests are in `packages/server/test/queue.test.ts` and run against both st
 | 64 | Reuse shown through React, non-React embed and headless examples | `apps/showcase`, `examples/embed.html`, `examples/headless-*.mjs` | e2e suite; headless example runs | ✅ [example] |
 
 
+## 2.2.0: installable packages and external consumers
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 65 | Tarballs from `npm pack`; contents inspected (export targets and declarations exist; no tests, keys, env files, logs, data, source maps; no workspace paths; only declared imports; browser package free of server code and Node built-ins; React only a peer) | `scripts/pack-check.mjs`, both `package.json` files (`files`, `exports`, `bin`, `engines`, clean builds) | `npm run pack:check` | ✅ |
+| 66 | Reference backend installable and runnable outside the repository | `packages/server/src/cli.ts` (`chatbot-server start/migrate/seed/classify`), `config.ts` (paths from the current directory or `CHATBOT_BASE_DIR`), `projects.example.json`, package README | `npm run external:check`: installed backend migrates an isolated database and serves in `CHATBOT_ENV=production` | ✅ [example] |
+| 67 | External React app (React 19 and React 18) installs only the tarball; panel + widget, custom theme, authenticated streaming, citations, Stop/Resume, queue order, reload, registered actions | `examples/consumers/react-app`, `e2e-external/external.spec.ts` | `npm run external:check` (TypeScript strict with `skipLibCheck: false`; exactly one React copy) | ✅ [example] |
+| 68 | External plain HTML page loads the distributed embed; token callback; open/close; registered actions; unmount; hostile host CSS does not break the widget | `examples/consumers/html-app`, embed `:host{all:initial}` reset | `npm run external:check` | ✅ [example] |
+| 69 | External headless Node client: sign-in, submit, live events, queue states, Stop/Resume, remove, idempotency, 401/403 errors; types resolve under NodeNext | `examples/consumers/headless` | `npm run external:check` (14 checks) | ✅ [example] |
+| 70 | Accurate quickstart (backend, identity, React, HTML, headless, troubleshooting) | `docs/QUICKSTART.md`, package READMEs | followed by `external:check` | ✅ |
+| 71 | Registry publication | `docs/PUBLISHING.md` (licence, registry, scope ownership, process) | — | ⏳ separate owner decision; packages stay `private` |
+| 72 | Tested environments beyond Node 24 / Chrome / Windows | — | — | ⏳ Node 20, Firefox, Safari, Linux/macOS not tested yet |
+
+## Product backlog against the original requirements
+
+Status: **verified** (checked by tests or the external check) · **partial** (works with a stated gap) · **missing** ·
+**optional** (not required for the product).
+
+| Area | Status | What exists | What is missing |
+|---|---|---|---|
+| Installability and onboarding | partial | Tarballs, `chatbot-server` CLI, QUICKSTART, external React/HTML/headless check (rows 65–70) | Registry publication (decision), container image, more tested platforms |
+| Flexible layouts, theme and component customization | partial | Panel and widget (position, width, height, responsive `min()` sizing), `theme` (colour, radius, font), `style`/`className`, `headerExtra`, en/ko | Custom message renderers or slots, dark mode tokens, full CSS-variable theming |
+| Markdown, code blocks, copy, edit, retry | partial | Plain text with line breaks; edit and remove **queued** messages; Retry/Skip for failed answers | Markdown and code-block rendering, copy button, editing a **sent** message |
+| Local and cloud providers | verified | `ollama` (live test), `openai-compatible` and `http` adapters (tests with fake gateways), `mock` | Native Anthropic/Gemini adapters (reachable through OpenAI-compatible gateways) |
+| Eligible fallback, cooldown, retries, deadlines, budgets | partial | Run deadline (`maxRunMs`), upstream timeouts, lease recovery, explicit Retry, client transport retries for submit, per-project rate limit, `maxActivePerOwner`, queue limit | Provider fallback chain with eligibility and cooldown, token or cost budgets per user/project |
+| RAG evidence, token budgeting, citations, evaluation | partial | Permission filter before ranking, vector + keyword (RRF), chunking, `topK`, numbered citations with revocation handling, history count limit, live test with a real embedder | Token budget for context, evidence completeness checks, a retrieval evaluation set and metrics |
+| PDF / Office extraction and images | missing | Text-like files are read; PDF and images are accepted and stored | PDF and Office text extraction, image understanding (vision models), antivirus hook |
+| Voice, transcription, speech | missing in v2 | Legacy 1.x `ChatbotOverlay` only | v2 voice input and speech output |
+| Menu registry, navigation, authorized tools | partial | `navigate` and `ui_command` actions, sanitized, stored, run only on click through the host's `onAction` / registered `commands` (verified externally) | A declared menu registry per project, server-side authorization of tool calls, tools with server effects |
+| Conversation export, deletion, retention | missing | Document deletion; queue item removal | Delete and export a conversation or a user's data, retention per project, attachment clean-up |
+| Multi-server operation | partial | Queue claims, leases and fencing are safe across processes (PostgreSQL) | Shared rate limiter and JWKS cache, live tokens across processes (tabs elsewhere see text each ~1.5 s) |
+| Monitoring, backup, restoration | partial | `/v1/health`, structured logs, durable PostgreSQL storage | Metrics, alerts, documented and tested backup and restore for the chatbot database and attachments |
+| Search at scale (ANN / HNSW) | optional until measured | Exact search | Add only with collection-size and latency evidence |
+| GraphRAG, autonomous agents | optional | — | Not required |
+
 ## Next stage, inside chatbot-module (prioritized)
 
 **P1**
-1. **Installable distribution:** both packages are `private`. Publish-ready `@triple-h/chatbot` (and a server image
-   or package), `npm pack` checks, and a consumer test **outside** this monorepo (a fresh fictional host app that
-   installs the packed tarballs).
-2. **Data lifecycle:** there is no endpoint to delete a conversation, export a user's data or apply retention. Add
-   owner-scoped delete/export, a retention setting per project, and attachment clean-up.
-3. **Multiple instances:** a shared rate limiter and JWKS cache, and live tokens across processes (today tabs on
-   another process see text at each heartbeat, about 1.5 s).
+1. **Data lifecycle:** delete and export a conversation and a user's data, retention per project, attachment clean-up.
+2. **Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.
+3. **Multiple instances:** a shared rate limiter and JWKS cache, live tokens across processes.
+4. **Backup and restore** of the chatbot database and attachments, documented and tested; basic metrics.
 
 **P2**
-4. **Attachments:** PDF and Office text extraction (PDF is accepted but not read), antivirus hook.
-5. **Search scale:** an ANN index (HNSW) per embedding model; search is exact today.
-6. **Operations:** admin API/UI for paused conversations, per-tenant fairness beyond `maxActivePerOwner`.
+5. **Attachments:** PDF and Office text extraction, images for vision-capable models, antivirus hook.
+6. **Provider fallback** with eligibility and cooldown, and token or cost budgets.
+7. **RAG quality:** context token budget, retrieval evaluation set.
+8. **Operations:** admin API/UI for paused conversations; container image for the server.
 
 **P3**
-7. **Voice** in v2 (still only in `ChatbotOverlay`).
-8. **Dev runner:** `npm run dev` does not notice when the API crashes under `tsx watch`.
+9. **Voice** in v2.
+10. **Dev runner:** `npm run dev` does not notice when the API crashes under `tsx watch`.
 
 Known limits that stay: membership changes in the identity provider apply when the token expires.
 

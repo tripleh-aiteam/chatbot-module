@@ -11,3 +11,6 @@ test-results/
 playwright-report/
 __pycache__/
 *.pyc
+# generated when the consumer templates run in place
+examples/consumers/backend/keys/
+examples/consumers/html-app/public/vendor/

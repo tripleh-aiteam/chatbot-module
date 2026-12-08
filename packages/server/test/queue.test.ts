@@ -590,6 +590,27 @@ describe.each(STORES)("message queue (%s store)", (kind, makeStorage) => {
     await s.close();
   });
 
+  it("graceful shutdown ends open event streams promptly, also with a stream request in flight", async () => {
+    const s = await setup();
+    const base = await s.app.listen({ port: 0, host: "127.0.0.1" }).then(() => `http://127.0.0.1:${(s.app.server.address() as AddressInfo).port}`);
+    const cid = await s.alice.newConversation();
+    const stream = () =>
+      fetch(`${base}/v1/projects/${s.pid}/conversations/${cid}/events`, { headers: { "x-chatbot-user": "alice" } })
+        .then(async (r) => {
+          await r.text(); // resolves only when the server ends the stream
+          return "ended";
+        })
+        .catch(() => "ended");
+    const first = stream();
+    await sleep(150);
+    const late = stream(); // in flight when close() starts (refused with 503 or ended)
+    const t0 = Date.now();
+    await s.app.close();
+    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(await Promise.all([first, late])).toEqual(["ended", "ended"]);
+    await s.close(); // closing again is harmless; it also closes the storage
+  });
+
   it("single-request routes run through the same queue and refuse a paused conversation", async () => {
     const s = await setup({ autoRelease: () => true });
     const r = await s.app.inject({ method: "POST", url: `/v1/projects/${s.pid}/chat`, payload: { message: "hello" }, headers: { "x-chatbot-user": "alice" } });

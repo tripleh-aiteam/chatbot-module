@@ -26,7 +26,10 @@
     "auth:dev-setup": "node scripts/auth-dev-setup.mjs",
     "db:classify": "npm run db:classify -w @triple-h/chatbot-server --",
     "test:live": "vitest run --project server packages/server/test/live-local-models.test.ts",
-    "test:examples": "vitest run --project server packages/server/test/example-fastapi.test.ts"
+    "test:examples": "vitest run --project server packages/server/test/example-fastapi.test.ts",
+    "pack:check": "node scripts/pack-check.mjs",
+    "external:check": "node scripts/external-consumers.mjs check",
+    "external:serve": "node scripts/external-consumers.mjs serve"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
