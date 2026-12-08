@@ -46,6 +46,9 @@ const INVALID = "The access token is missing, invalid or expired.";
 export function assertAuthPolicy(projects: ProjectRegistry, policy: AuthPolicy): void {
   const problems: string[] = [];
   for (const p of projects.all()) {
+    if (p.provider.kind === "mock" && p.provider.faults && policy.environment !== "development") {
+      problems.push(`project "${p.id}": provider.faults (fault injection) is development-only and is refused in production`);
+    }
     if (p.auth.kind === "demo") {
       if (policy.environment !== "development") problems.push(`project "${p.id}" uses demo identity, which is refused when CHATBOT_ENV=production`);
       else if (!policy.allowDemoAuth) problems.push(`project "${p.id}" uses demo identity: set CHATBOT_ALLOW_DEMO_AUTH=true (development only) or configure verified auth`);
@@ -170,6 +173,7 @@ export class Authenticator {
       groups: claimList(payload[claims.groups ?? "groups"]),
       method: "jwt",
       demo: false,
+      expiresAt: typeof payload.exp === "number" ? payload.exp * 1000 : undefined,
     };
   }
 

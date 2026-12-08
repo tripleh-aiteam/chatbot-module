@@ -18,6 +18,8 @@ export interface Principal {
   demo: boolean;
   /** Set when a trusted backend authenticated the call. */
   serviceId?: string;
+  /** When the credential that established this principal expires (epoch ms; the JWT "exp"). Never the token itself. */
+  expiresAt?: number;
 }
 
 /** 401 = no valid credential; 403 = valid credential, not allowed; 503 = identity could not be checked right now. */

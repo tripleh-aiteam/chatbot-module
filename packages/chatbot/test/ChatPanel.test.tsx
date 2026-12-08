@@ -1,102 +1,74 @@
+/**
+ * The React panel against the REAL reference server (in-process, on a random port): queue, Stop/Resume, failure
+ * recovery, edit/remove, New chat and account switching all use the server's queue contract, not a mock of it.
+ */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { formatSSE, type ProjectInfo, type StreamEvent } from "../src/protocol/index";
+import type { FastifyInstance } from "fastify";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ChatPanel } from "../src/react/index";
+import { project as projectConfig, testApp } from "../../server/test/helpers";
+import { ProviderError, type ChatProvider } from "../../server/src/providers/index";
+import type { Storage } from "../../server/src/storage/types";
 
-afterEach(() => {
+interface Call {
+  query: string;
+  conversationId: string;
+  release: () => void;
+  failWith: (e: Error) => void;
+}
+
+/** A provider whose answers wait until the test releases (or fails) them. */
+function gatedProvider() {
+  const calls: Call[] = [];
+  const provider: ChatProvider = {
+    kind: "gated",
+    async *stream(input, signal) {
+      let release!: () => void;
+      let failWith!: (e: Error) => void;
+      const gate = new Promise<void>((res, rej) => {
+        release = res;
+        failWith = rej;
+      });
+      calls.push({ query: input.query, conversationId: input.conversationId, release, failWith });
+      yield { type: "text", delta: `answer to ${input.query}` };
+      await Promise.race([gate, new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }))]);
+      if (signal.aborted) return;
+      yield { type: "text", delta: " (done)" };
+    },
+  };
+  return { provider, calls };
+}
+
+let app: FastifyInstance;
+let storage: Storage;
+let base: string;
+const g = gatedProvider();
+
+beforeAll(async () => {
+  const t = await testApp({
+    projects: [projectConfig({ greeting: { en: "Hello from the demo" }, rag: { kind: "none" }, rateLimitPerMinute: 10_000 })] /* every test shares one IP */,
+    providerFor: () => g.provider,
+    queue: { tickMs: 20 },
+  });
+  app = t.app;
+  storage = t.storage;
+  base = await app.listen({ port: 0, host: "127.0.0.1" });
+});
+afterAll(async () => {
+  await app.close();
+});
+afterEach(async () => {
   cleanup();
   localStorage.clear();
+  // release anything still waiting so the next test starts from a quiet server
+  for (const c of g.calls) c.release();
+  await sleep(50);
+  g.calls.length = 0;
 });
 
-const project: ProjectInfo = {
-  id: "demo",
-  name: "Demo Project",
-  greeting: { en: "Hello from the demo" },
-  features: { streaming: true, rag: true, attachments: false, persistence: { mode: "memory", durable: false } },
-  provider: { kind: "mock" },
-};
-
-function fakeBackend(events: StreamEvent[]) {
-  return (async (url: string | URL | Request) => {
-    const u = String(url);
-    if (u.endsWith("/v1/projects/demo")) return new Response(JSON.stringify(project), { status: 200 });
-    if (u.endsWith("/chat/stream")) {
-      const wire = events.map(formatSSE).join("");
-      return new Response(
-        new ReadableStream({
-          start(c) {
-            c.enqueue(new TextEncoder().encode(wire));
-            c.close();
-          },
-        }),
-        { status: 200 },
-      );
-    }
-    return new Response("{}", { status: 404 });
-  }) as unknown as typeof fetch;
-}
-
-describe("ChatPanel", () => {
-  it("shows the greeting and memory-mode badge, then streams an answer with sources and a safe action", async () => {
-    const fetchImpl = fakeBackend([
-      { event: "start", data: { conversationId: "c1", userMessageId: "u1", messageId: "m1", provider: "mock" } },
-      { event: "citations", data: { citations: [{ index: 1, sourceId: "s1", title: "Doc one", snippet: "Snippet one" }] } },
-      { event: "token", data: { delta: "The answer " } },
-      { event: "token", data: { delta: "is 42 [1]" } },
-      { event: "action", data: { action: { type: "navigate", to: "/reports", label: "Open reports" } } },
-      { event: "done", data: { messageId: "m1", finishReason: "stop" } },
-    ]);
-    render(<ChatPanel baseUrl="http://api.test" projectId="demo" userId="u" fetch={fetchImpl} />);
-
-    expect(await screen.findByText("Hello from the demo")).toBeTruthy();
-    expect(screen.getByTestId("chatbot-persistence").textContent).toMatch(/not saved/);
-
-    fireEvent.change(screen.getByTestId("chatbot-input"), { target: { value: "What is the answer?" } });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("chatbot-send"));
-    });
-
-    await waitFor(() => expect(screen.getByTestId("chatbot-turn-assistant").getAttribute("data-status")).toBe("complete"));
-    expect(screen.getByTestId("chatbot-turn-assistant").textContent).toContain("The answer is 42 [1]");
-    expect(screen.getByTestId("chatbot-sources").textContent).toContain("Doc one");
-    expect(screen.getByTestId("chatbot-action").textContent).toBe("Open reports");
-    expect(localStorage.getItem("triple-h-chatbot:demo:u:conversation")).toBe("c1");
-  });
-});
-
-/** A backend whose answers stay open until the test releases them, so messages can be typed while one streams. */
-function controllableBackend(opts: { authFirstStream?: boolean; auth?: boolean } = {}) {
-  const posts: string[] = [];
-  const release: Array<() => void> = [];
-  let streams = 0;
-  const info: ProjectInfo = { ...project, auth: opts.auth ? { mode: "verified" } : undefined } as ProjectInfo;
-  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
-    const u = String(url);
-    if (u.endsWith("/v1/projects/demo")) return new Response(JSON.stringify(info), { status: 200 });
-    if (u.endsWith("/chat/stream")) {
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      posts.push(body.message);
-      const n = ++streams;
-      if (opts.authFirstStream && n === 1) return new Response(JSON.stringify({ error: { code: "token_expired", message: "expired" } }), { status: 401 });
-      const enc = new TextEncoder();
-      return new Response(
-        new ReadableStream({
-          start(c) {
-            c.enqueue(enc.encode(formatSSE({ event: "start", data: { conversationId: "c1", userMessageId: `u${n}`, messageId: `m${n}`, provider: "mock" } })));
-            c.enqueue(enc.encode(formatSSE({ event: "token", data: { delta: `answer to ${body.message}` } })));
-            release.push(() => {
-              c.enqueue(enc.encode(formatSSE({ event: "done", data: { messageId: `m${n}`, finishReason: "stop" } })));
-              c.close();
-            });
-          },
-        }),
-        { status: 200 },
-      );
-    }
-    return new Response("{}", { status: 404 });
-  }) as unknown as typeof fetch;
-  return { fetchImpl, posts, finish: () => release.shift()?.() };
-}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let users = 0;
+const freshUser = () => `panel-user-${++users}`;
 
 async function type(text: string) {
   fireEvent.change(screen.getByTestId("chatbot-input"), { target: { value: text } });
@@ -104,69 +76,213 @@ async function type(text: string) {
     fireEvent.click(screen.getByTestId("chatbot-send"));
   });
 }
+const queries = () => g.calls.map((c) => c.query);
+const assistantStatuses = () => screen.queryAllByTestId("chatbot-turn-assistant").map((e) => e.getAttribute("data-status"));
+async function waitCalls(n: number) {
+  await waitFor(() => expect(g.calls.length).toBe(n), { timeout: 4000 });
+}
 
-describe("ChatPanel message queue", () => {
-  it("queues messages typed while an answer streams and sends them one at a time, in order", async () => {
-    const b = controllableBackend();
-    render(<ChatPanel baseUrl="http://api.test" projectId="demo" userId="u" fetch={b.fetchImpl} />);
+function panel(userId: string, extra: Record<string, unknown> = {}) {
+  return <ChatPanel baseUrl={base} projectId="demo" userId={userId} {...extra} />;
+}
+
+describe("ChatPanel with the server queue", () => {
+  it("shows the greeting and memory badge, streams an answer and remembers the conversation", async () => {
+    const user = freshUser();
+    render(panel(user));
+    expect(await screen.findByText("Hello from the demo")).toBeTruthy();
+    expect(screen.getByTestId("chatbot-persistence").textContent).toMatch(/not saved/);
+    await type("What is the answer?");
+    await waitCalls(1);
+    await waitFor(() => expect(screen.getByTestId("chatbot-turn-assistant").textContent).toContain("answer to What is the answer?"));
+    await act(async () => g.calls[0].release());
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+    expect(screen.getByTestId("chatbot-turn-assistant").textContent).toContain("(done)");
+    expect(localStorage.getItem(`triple-h-chatbot:demo:${user}:conversation`)).toBeTruthy();
+  });
+
+  it("messages typed while an answer is generated wait on the server and are answered one at a time, in order", async () => {
+    render(panel(freshUser()));
     await screen.findByText("Hello from the demo");
-
     await type("first");
-    await waitFor(() => expect(b.posts).toEqual(["first"]));
+    await waitCalls(1);
     await type("second");
     await type("third");
-    // still only one request in flight; the others wait visibly
-    expect(b.posts).toEqual(["first"]);
-    expect(screen.getAllByTestId("chatbot-queued-item").map((e) => e.textContent)).toEqual(["second×", "third×"]);
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-queued-item").map((e) => e.getAttribute("data-status"))).toEqual(["queued", "queued"]));
+    expect(screen.getAllByTestId("chatbot-queued-text").map((e) => e.textContent)).toEqual(["second", "third"]);
+    expect(screen.getByTestId("chatbot-queue-count").textContent).toContain("2/10");
+    await sleep(100);
+    expect(queries()).toEqual(["first"]); // never two at once
     expect(screen.getByTestId("chatbot-stop")).toBeTruthy();
 
-    await act(async () => b.finish());
-    await waitFor(() => expect(b.posts).toEqual(["first", "second"]));
-    expect(screen.getAllByTestId("chatbot-queued-item")).toHaveLength(1);
-    await act(async () => b.finish());
-    await waitFor(() => expect(b.posts).toEqual(["first", "second", "third"]));
-    await act(async () => b.finish());
-    await waitFor(() => expect(screen.getAllByTestId("chatbot-turn-assistant").every((e) => e.getAttribute("data-status") === "complete")).toBe(true));
+    await act(async () => g.calls[0].release());
+    await waitCalls(2);
+    expect(queries()).toEqual(["first", "second"]);
+    await act(async () => g.calls[1].release());
+    await waitCalls(3);
+    await act(async () => g.calls[2].release());
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete", "complete", "complete"]), { timeout: 4000 });
     expect(screen.queryByTestId("chatbot-queue")).toBeNull();
     expect(screen.getAllByTestId("chatbot-turn-user").map((e) => e.textContent)).toEqual(["first", "second", "third"]);
   });
 
-  it("a removed queued message is never sent; New chat drops the queue", async () => {
-    const b = controllableBackend();
-    render(<ChatPanel baseUrl="http://api.test" projectId="demo" userId="u" fetch={b.fetchImpl} />);
+  it("edit changes what is answered; a removed message is never answered", async () => {
+    render(panel(freshUser()));
     await screen.findByText("Hello from the demo");
     await type("first");
-    await type("keep");
+    await waitCalls(1);
+    await type("edit me");
     await type("drop me");
-    fireEvent.click(screen.getByLabelText("Remove drop me"));
-    await act(async () => b.finish());
-    await waitFor(() => expect(b.posts).toEqual(["first", "keep"]));
-    await type("lost on new chat");
-    fireEvent.click(screen.getByText("New chat"));
-    await act(async () => b.finish());
-    await new Promise((r) => setTimeout(r, 30));
-    expect(b.posts).toEqual(["first", "keep"]);
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-queued-item").map((e) => e.getAttribute("data-status"))).toEqual(["queued", "queued"]));
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Remove drop me"));
+    });
+    fireEvent.click(screen.getByLabelText("Edit edit me"));
+    fireEvent.change(screen.getByTestId("chatbot-queued-edit-input"), { target: { value: "edited" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-queued-save"));
+    });
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-queued-text").map((e) => e.textContent)).toEqual(["edited"]));
+
+    await act(async () => g.calls[0].release());
+    await waitCalls(2);
+    await act(async () => g.calls[1].release());
+    await sleep(200);
+    expect(queries()).toEqual(["first", "edited"]);
   });
 
-  it("after 401 the message returns to the input, the queue pauses, nothing is re-sent until Reconnect", async () => {
-    const b = controllableBackend({ authFirstStream: true });
+  it("Stop keeps the partial answer as stopped, pauses waiting messages, and only Resume continues", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await type("long one");
+    await waitCalls(1);
+    await type("next");
+    await waitFor(() => expect(screen.getByTestId("chatbot-turn-assistant").textContent).toContain("answer to long one"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-stop"));
+    });
+    await waitFor(() => expect(screen.getByTestId("chatbot-paused").getAttribute("data-reason")).toBe("stopped"), { timeout: 4000 });
+    await waitFor(() => expect(assistantStatuses()).toEqual(["cancelled"]));
+    expect(screen.getByTestId("chatbot-turn-assistant").textContent).toContain("answer to long one");
+    await sleep(150);
+    expect(queries()).toEqual(["long one"]); // "next" waits
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-resume"));
+    });
+    await waitCalls(2);
+    expect(queries()).toEqual(["long one", "next"]);
+    await waitFor(() => expect(screen.queryByTestId("chatbot-paused")).toBeNull());
+  });
+
+  it("a failure pauses the queue and offers Retry and Skip", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await type("breaks");
+    await waitCalls(1);
+    await type("after");
+    await act(async () => g.calls[0].failWith(new ProviderError("secret upstream detail", "upstream_http_500", true)));
+    await waitFor(() => expect(screen.getByTestId("chatbot-paused").getAttribute("data-reason")).toBe("failed"), { timeout: 4000 });
+    expect(screen.getByTestId("chatbot-attention-item").textContent).toContain("breaks");
+    expect(document.body.textContent).not.toContain("secret upstream detail");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-retry"));
+    });
+    await waitCalls(2);
+    expect(queries()).toEqual(["breaks", "breaks"]); // an explicit retry, not an automatic one
+    await act(async () => g.calls[1].failWith(new ProviderError("x", "upstream_http_500", true)));
+    await waitFor(() => expect(screen.getByTestId("chatbot-skip")).toBeTruthy(), { timeout: 4000 });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-skip"));
+    });
+    await waitCalls(3);
+    expect(queries()).toEqual(["breaks", "breaks", "after"]);
+  });
+
+  it("New chat cancels the old conversation's waiting messages on the server", async () => {
+    const user = freshUser();
+    render(panel(user));
+    await screen.findByText("Hello from the demo");
+    await type("first");
+    await waitCalls(1);
+    const oldCid = g.calls[0].conversationId;
+    await type("orphan");
+    await waitFor(() => expect(screen.getByTestId("chatbot-queued-item").getAttribute("data-status")).toBe("queued"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-new-chat"));
+    });
+    await waitFor(() => expect(screen.queryByTestId("chatbot-queue")).toBeNull());
+    await act(async () => g.calls[0].release());
+    await sleep(250);
+    expect(queries()).toEqual(["first"]); // "orphan" was cancelled, not answered in the background
+    const snap = await storage.queue.snapshot({ tenantId: "demo", projectId: "demo", subject: `demo:${user}` }, oldCid, { maxPending: 10 });
+    expect(snap.pending).toEqual([]);
+  });
+
+  it("if New chat cannot cancel the old waiting messages, it says so and the new conversation stays empty", async () => {
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST" && /\/queue\/clear$/.test(String(url))) return new Response(JSON.stringify({ error: { code: "unavailable", message: "down" } }), { status: 503 });
+      return fetch(url, init);
+    }) as typeof fetch;
+    render(panel(freshUser(), { fetch: fetchImpl }));
+    await screen.findByText("Hello from the demo");
+    await type("first");
+    await waitCalls(1);
+    await type("left behind");
+    await waitFor(() => expect(screen.getByTestId("chatbot-queued-item").getAttribute("data-status")).toBe("queued"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-new-chat"));
+    });
+    expect((await screen.findByTestId("chatbot-notice")).textContent).toMatch(/could not be cancelled/);
+    expect(screen.queryByTestId("chatbot-queue")).toBeNull(); // nothing moved into the new conversation
+    expect(screen.queryAllByTestId("chatbot-turn-user")).toHaveLength(0);
+  });
+
+  it("switching account drops the old account's late events (no cross-account text)", async () => {
+    const view = render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await type("private question");
+    await waitCalls(1);
+    view.rerender(panel(freshUser()));
+    await waitFor(() => expect(screen.queryAllByTestId("chatbot-turn-user")).toHaveLength(0));
+    await act(async () => g.calls[0].release()); // the old account's answer finishes now
+    await sleep(250);
+    expect(document.body.textContent).not.toContain("private question");
+    expect(document.body.textContent).not.toContain("answer to");
+  });
+
+  it("after a 401 the text stays in the input, nothing is re-sent, and Reconnect itself sends nothing", async () => {
+    let failSubmit = true;
+    const posts: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === "POST" && /\/queue$/.test(u)) {
+        posts.push(JSON.parse(String(init.body)).message);
+        if (failSubmit) return new Response(JSON.stringify({ error: { code: "token_expired", message: "expired" } }), { status: 401 });
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
     let tokenCalls = 0;
-    render(<ChatPanel baseUrl="http://api.test" projectId="demo" fetch={b.fetchImpl} getToken={() => (tokenCalls++, "tok")} />);
+    render(panel(freshUser(), { fetch: fetchImpl, onAuthRequired: () => tokenCalls++ }));
     await screen.findByText("Hello from the demo");
     await type("needs auth");
     expect(await screen.findByTestId("chatbot-auth-required")).toBeTruthy();
-    expect((screen.getByTestId("chatbot-input") as HTMLTextAreaElement).value).toBe("needs auth");
-    expect(b.posts).toEqual(["needs auth"]);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(b.posts).toEqual(["needs auth"]); // no automatic repeat
+    await waitFor(() => expect((screen.getByTestId("chatbot-input") as HTMLTextAreaElement).value).toBe("needs auth"));
+    await sleep(100);
+    expect(posts).toEqual(["needs auth"]); // no automatic repeat
+    expect(g.calls).toHaveLength(0);
+    expect(tokenCalls).toBeGreaterThan(0);
 
+    failSubmit = false;
     await act(async () => {
       fireEvent.click(screen.getByTestId("chatbot-reconnect"));
     });
     await waitFor(() => expect(screen.queryByTestId("chatbot-auth-required")).toBeNull());
-    expect(tokenCalls).toBeGreaterThan(0);
-    expect(b.posts).toEqual(["needs auth"]); // reconnect itself sends nothing
+    expect(posts).toEqual(["needs auth"]); // reconnect sends nothing
     await type("needs auth");
-    await waitFor(() => expect(b.posts).toEqual(["needs auth", "needs auth"])); // only because the user pressed Send
+    await waitCalls(1); // only because the user pressed Send
+    expect(posts).toEqual(["needs auth", "needs auth"]);
   });
 });

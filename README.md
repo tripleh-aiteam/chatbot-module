@@ -1,4 +1,4 @@
-# @triple-h/chatbot — reusable, project-aware chatbot platform (2.1.0)
+# @triple-h/chatbot — reusable, project-aware chatbot platform (2.2.0)
 
 One chat platform for every Triple H application (Digital Twin, Law Agent, LRT/HRT, Meeting Agent, VIP and others),
 so no project builds its own chatbot again. Each application is a **project** with its own model provider,
@@ -64,16 +64,20 @@ npm run auth:dev-setup        # once: creates FICTIONAL development keys in .dat
 npm run dev                   # now also starts the fictional sign-in service and a FAKE upstream
 ```
 
-Then open <http://127.0.0.1:4310/review.html>. It has five sections, each running checks against the real API:
-`#auth`, `#isolation`, `#documents`, `#revocation` and `#adapter`.
+Then open <http://127.0.0.1:4310/review.html>. It has six sections, each running checks against the real API:
+`#auth`, `#isolation`, `#documents`, `#revocation`, `#adapter` and `#queue`.
 
 - **Users:** Alice, Bob, Carol (admin), Dana (not a member) and Mallory (another tenant). All are fictional.
 - **Tokens:** the user switcher only asks the local dev IdP (port 4313) to sign a token, and the API verifies that
   token.
 - **Section 5** uses a FAKE upstream (port 4312).
 
-**Message queue:** in every chat panel you can keep typing while an answer streams. New messages wait in a
-"Queued" list and are sent in order after the current answer.
+**Message queue (2.2, server-side):** in every chat panel you can keep sending while an answer is generated. The
+server stores the messages (PostgreSQL), answers them one at a time in order, and keeps going when the tab closes.
+Stop, failures and expired sign-ins pause the conversation until the user presses Resume, Retry or Skip.
+<http://127.0.0.1:4310/review.html#queue> runs the queue scenarios (sequential, Stop/Resume, failure and recovery,
+edit/remove, refresh, two tabs, sign-in expiry, permission change) with development-only fault injection, and lists
+the manual steps.
 
 ## Commands
 
@@ -109,15 +113,17 @@ import { ChatWidget } from "@triple-h/chatbot/react";
 import { ChatClient } from "@triple-h/chatbot/client";
 const client = new ChatClient({ baseUrl, projectId: "law-agent", getToken });
 await client.stream({ message: "Summarise the memo" }, { onToken: (d) => render(d) });
+// or the server queue: client.submit(cid, { clientSubmissionId, message }) + client.watch(cid, …)
+// (examples/headless-queue.mjs)
 ```
 
 ## Documentation
 
 - [INTEGRATION.md](INTEGRATION.md): adding a project, providers, adapters to existing backends, React, embed, headless.
-- [docs/PROTOCOL.md](docs/PROTOCOL.md): the v2 HTTP + SSE protocol.
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): the v2 HTTP + SSE protocol, including the message queue.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): boundaries, data flow, storage, decisions.
 - [docs/SECURITY.md](docs/SECURITY.md): identity, document permissions, revocation, the upstream delegation contract, and what is not protected yet.
-- [MIGRATION.md](MIGRATION.md): 2.0 → 2.1 and 1.x → 2.0.
+- [MIGRATION.md](MIGRATION.md): 2.1 → 2.2 (message queue: migration 003, restart behaviour, recovery commands), 2.0 → 2.1 and 1.x → 2.0.
 - [CHANGELOG.md](CHANGELOG.md).
 - [docs/IMPLEMENTATION_CHECKLIST.md](docs/IMPLEMENTATION_CHECKLIST.md): every requirement mapped to code and evidence.
 - [docs/LEGACY_1x_INTEGRATION.md](docs/LEGACY_1x_INTEGRATION.md): the 1.x guide.

@@ -15,6 +15,7 @@ import {
   type ChatResponse,
   type Citation,
   type Conversation,
+  type ConversationEvent,
   type DocumentInfo,
   type DocumentVisibility,
   type ErrorBody,
@@ -22,7 +23,10 @@ import {
   type HealthResponse,
   type Message,
   type ProjectInfo,
+  type QueueItem,
+  type QueueSnapshot,
   type StreamEvent,
+  type SubmitResponse,
 } from "../protocol/index.js";
 
 export * from "../protocol/index.js";
@@ -130,11 +134,20 @@ export class ChatClient {
     const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
     const contentType = init.body && !isForm ? { "content-type": "application/json" } : undefined;
     const method = (init.method ?? "GET").toUpperCase();
-    let res = await this.fetchImpl(url, { ...init, headers: await this.headers(contentType) });
+    const send = async (refresh: boolean) => {
+      const headers = await this.headers(contentType, refresh);
+      try {
+        return await this.fetchImpl(url, { ...init, headers });
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") throw e;
+        throw new ChatbotError(`Could not reach the chatbot backend: ${(e as Error).message}`, "network", undefined, true);
+      }
+    };
+    let res = await send(false);
     // Only idempotent reads are retried, once, with a refreshed token. Writes are never repeated automatically.
     if (res.status === 401 && method === "GET" && this.options.getToken) {
       await res.body?.cancel().catch(() => undefined);
-      res = await this.fetchImpl(url, { ...init, headers: await this.headers(contentType, true) });
+      res = await send(true);
     }
     if (!res.ok) throw await toError(res);
     if (res.status === 204) return undefined as T;
@@ -153,8 +166,168 @@ export class ChatClient {
     return this.json<{ conversations: Conversation[] }>(this.projectPath("/conversations")).then((r) => r.conversations);
   }
 
-  createConversation(title?: string): Promise<Conversation> {
-    return this.json(this.projectPath("/conversations"), { method: "POST", body: JSON.stringify({ title }) });
+  /** With clientRequestId, retrying the same request returns the same conversation (no duplicates). */
+  createConversation(title?: string, clientRequestId?: string): Promise<Conversation> {
+    return this.json(this.projectPath("/conversations"), { method: "POST", body: JSON.stringify({ title, clientRequestId }) });
+  }
+
+  // --- message queue (server-authoritative; see docs/PROTOCOL.md "Message queue") ---------------------------------
+
+  private queuePath(conversationId: string, rest = ""): string {
+    return this.projectPath(`/conversations/${encodeURIComponent(conversationId)}/queue${rest}`);
+  }
+
+  /** The authoritative queue state of a conversation (pending items, the active answer, pause state). */
+  queue(conversationId: string): Promise<QueueSnapshot> {
+    return this.json(this.queuePath(conversationId));
+  }
+
+  /**
+   * Submit a message. It is answered after earlier messages of the conversation, one at a time, even when this tab
+   * closes. `clientSubmissionId` makes it idempotent: generate it ONCE per message and reuse it on retries. A network
+   * failure is retried here (same key, so never a second answer); 4xx answers are not retried.
+   */
+  async submit(
+    conversationId: string,
+    message: { clientSubmissionId?: string; message: string; attachmentIds?: string[]; language?: ChatRequest["language"]; context?: ChatRequest["context"]; useKnowledge?: boolean },
+    opts: { attempts?: number } = {},
+  ): Promise<SubmitResponse> {
+    const body = JSON.stringify({ ...message, clientSubmissionId: message.clientSubmissionId ?? newId() });
+    const attempts = opts.attempts ?? 3;
+    for (let i = 1; ; i++) {
+      try {
+        return await this.json<SubmitResponse>(this.queuePath(conversationId), { method: "POST", body });
+      } catch (e) {
+        const transport = e instanceof ChatbotError && (e.code === "network" || (e.status !== undefined && e.status >= 502));
+        if (!transport || i >= attempts) throw e;
+        await new Promise((r) => setTimeout(r, 300 * i));
+      }
+    }
+  }
+
+  /** Change a pending message. `version` is the item's current version (409 stale_version / not_pending otherwise). */
+  editQueued(conversationId: string, itemId: string, message: string, version: number, attachmentIds?: string[]): Promise<QueueItem> {
+    return this.json(this.queuePath(conversationId, `/items/${encodeURIComponent(itemId)}`), { method: "PATCH", body: JSON.stringify({ message, version, attachmentIds }) });
+  }
+
+  /** Remove a pending message (it is never answered). */
+  removeQueued(conversationId: string, itemId: string, version: number): Promise<QueueItem> {
+    return this.json(this.queuePath(conversationId, `/items/${encodeURIComponent(itemId)}?version=${version}`), { method: "DELETE" });
+  }
+
+  /** Remove pending messages; with upToPosition only those you have seen (a message sent meanwhile from another tab stays). */
+  clearQueue(conversationId: string, upToPosition?: number): Promise<{ cancelled: number; snapshot: QueueSnapshot }> {
+    return this.json(this.queuePath(conversationId, "/clear"), { method: "POST", body: JSON.stringify({ upToPosition }) });
+  }
+
+  /** Stop the answer being generated (its partial text is kept) and pause the queue until resumeQueue(). */
+  stopQueue(conversationId: string): Promise<QueueSnapshot> {
+    return this.json(this.queuePath(conversationId, "/stop"), { method: "POST", body: "{}" });
+  }
+
+  /** Continue a paused queue. Failed or interrupted messages waiting for a decision are skipped. */
+  resumeQueue(conversationId: string): Promise<QueueSnapshot> {
+    return this.json(this.queuePath(conversationId, "/resume"), { method: "POST", body: "{}" });
+  }
+
+  /** Answer a failed or interrupted message again (a new attempt), then continue. */
+  retryQueued(conversationId: string, itemId: string, version: number): Promise<QueueSnapshot> {
+    return this.json(this.queuePath(conversationId, `/items/${encodeURIComponent(itemId)}/retry`), { method: "POST", body: JSON.stringify({ version }) });
+  }
+
+  /** Leave a failed or interrupted message as it is, then continue. */
+  skipQueued(conversationId: string, itemId: string, version: number): Promise<QueueSnapshot> {
+    return this.json(this.queuePath(conversationId, `/items/${encodeURIComponent(itemId)}/skip`), { method: "POST", body: JSON.stringify({ version }) });
+  }
+
+  /**
+   * Follow a conversation live: a snapshot first, then run.* events and a new snapshot after every change, across
+   * reconnects (with backoff). A dropped connection is NOT a Stop: the server keeps answering, and the next snapshot
+   * catches up. Token events carry offsets: `applyToken` drops text you already have. Stops on 401 (onAuthRequired)
+   * or close().
+   */
+  watch(conversationId: string, handlers: WatchHandlers): { close: () => void } {
+    let closed = false;
+    let controller: AbortController | null = null;
+    const run = async () => {
+      let delay = 500;
+      while (!closed) {
+        controller = new AbortController();
+        try {
+          handlers.onStatus?.("connecting");
+          await this.watchOnce(conversationId, handlers, controller.signal, () => {
+            delay = 500;
+            handlers.onStatus?.("live");
+          });
+        } catch (e) {
+          if (closed) return;
+          if (e instanceof ChatbotError && e.authRequired) {
+            handlers.onStatus?.("auth_required");
+            handlers.onAuthRequired?.();
+            return;
+          }
+          if (e instanceof ChatbotError && (e.status === 404 || e.status === 403)) {
+            handlers.onStatus?.("closed");
+            handlers.onError?.(e);
+            return;
+          }
+        }
+        if (closed) return;
+        handlers.onStatus?.("reconnecting");
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 2, 10_000);
+      }
+    };
+    void run();
+    return {
+      close: () => {
+        closed = true;
+        controller?.abort();
+      },
+    };
+  }
+
+  private async watchOnce(conversationId: string, handlers: WatchHandlers, signal: AbortSignal, onOpen: () => void): Promise<void> {
+    const url = this.projectPath(`/conversations/${encodeURIComponent(conversationId)}/events`);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, { headers: await this.headers({ accept: "text/event-stream" }), signal });
+      if (res.status === 401 && this.options.getToken) {
+        await res.body?.cancel().catch(() => undefined);
+        res = await this.fetchImpl(url, { headers: await this.headers({ accept: "text/event-stream" }, true), signal });
+      }
+    } catch (e) {
+      if (isAbort(e)) return;
+      throw new ChatbotError(`Could not reach the chatbot backend: ${(e as Error).message}`, "network", undefined, true);
+    }
+    if (!res.ok) throw await toError(res);
+    if (!res.body) return;
+    onOpen();
+    let expired = false;
+    const parser = new SSEParser((name, raw) => {
+      let data: any;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (name === "auth_expired") expired = true;
+      else handlers.onEvent({ event: name, data } as ConversationEvent);
+    });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parser.push(decoder.decode(value, { stream: true }));
+      }
+      parser.end();
+    } catch (e) {
+      if (isAbort(e)) return;
+    }
+    // the stream's token expired: the next loop iteration reconnects with a fresh token from getToken
+    void expired;
   }
 
   messages(conversationId: string): Promise<Message[]> {
@@ -207,8 +380,9 @@ export class ChatClient {
   }
 
   /**
-   * Streamed answer. Resolves when the stream ends. Abort with `signal`: the promise then resolves with
-   * finishReason "cancelled" and the text received so far.
+   * One streamed turn (submits through the server's queue and follows that message). Resolves when its answer ends.
+   * Aborting `signal` stops READING and resolves with finishReason "cancelled"; the server keeps answering (call
+   * stopQueue(conversationId) to stop it). For type-while-answering, use submit() + watch() instead.
    */
   async stream(request: ChatRequest, handlers: StreamHandlers = {}, signal?: AbortSignal): Promise<StreamResult> {
     const result: StreamResult = {
@@ -298,6 +472,34 @@ export class ChatClient {
     if (!finished) throw new ChatbotError("The answer ended before it was complete", "incomplete", undefined, true);
     return result;
   }
+}
+
+export type WatchStatus = "connecting" | "live" | "reconnecting" | "auth_required" | "closed";
+
+export interface WatchHandlers {
+  onEvent: (e: ConversationEvent) => void;
+  onStatus?: (s: WatchStatus) => void;
+  /** 401: the host must sign the user in again. Watching stops; call watch() again afterwards. */
+  onAuthRequired?: () => void;
+  onError?: (e: ChatbotError) => void;
+}
+
+/**
+ * Apply a run.token event to text you already have: returns the new text, or null when the event does not continue
+ * it (a gap: wait for the next snapshot). Overlapping text (seen before a reconnect) is never duplicated.
+ */
+export function applyToken(current: string, offset: number, delta: string): string | null {
+  if (offset > current.length) return null;
+  const end = offset + delta.length;
+  if (end <= current.length) return current; // already have it
+  return current + delta.slice(current.length - offset);
+}
+
+/** A random id for idempotency keys (crypto.randomUUID where available). */
+export function newId(): string {
+  const c = globalThis.crypto as Crypto | undefined;
+  if (c?.randomUUID) return c.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function isAbort(e: unknown): boolean {

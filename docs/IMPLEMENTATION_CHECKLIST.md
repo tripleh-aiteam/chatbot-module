@@ -1,4 +1,4 @@
-# Implementation checklist — 2.1.0
+# Implementation checklist — 2.2.0
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
@@ -87,9 +87,39 @@ All test files are under `packages/server/test` unless the path says otherwise.
 | 40 | History after revocation or deletion | `chat-service.ts` `modelHistory`, provenance | `history.test.ts`; review `#revocation` | ✅ |
 | 41 | HTTP adapter delegation (signed assertion, fail closed) and a FastAPI example | `auth/assertion.ts`, `HttpRetriever`, `examples/fastapi-adapter/main.py` | `adapter-identity.test.ts` (FAKE upstream); review `#adapter`; the FastAPI example was run against real server-signed assertions | ⚠️ not run against the real Digital Twin (see SECURITY.md §4) |
 | 42 | Versioned migration, tested on existing records; classification path | `db/migrations/002_identity_permissions.sql`, `db/classify.ts` | `postgres.test.ts` migration 002 test | ✅ |
-| 43 | Client message queue (type while an answer streams) | `useChat` queue, `ChatPanel` queued list | `ChatPanel.test.tsx` queue tests; e2e `review.spec.ts` | ✅ |
+| 43 | Client message queue (type while an answer streams) | replaced in 2.2 by the server queue (44–58) | — | ✅ |
+
+## 2.2.0: server-side message queue
+
+Server tests are in `packages/server/test/queue.test.ts` and run against both stores (memory, and PostgreSQL when
+`TEST_DATABASE_URL` is set), unless stated otherwise.
+
+| # | Requirement | Where | Evidence | |
+|---|---|---|---|---|
+| 44 | Queue and run state in PostgreSQL, scoped by tenant, project, conversation, owner and submission id | `db/migrations/003_message_queue.sql`, `queue/postgres.ts` | `postgres.test.ts` migration 003 test; all queue tests on the PostgreSQL store | ✅ |
+| 45 | Memory mode: same rules, clearly non-durable | `queue/memory.ts`, `QueueSnapshot.durable` | all queue tests on the memory store; panel badge | ✅ |
+| 46 | Sequential answers, context of earlier answers, limit (default 10, configurable) | `QueueWorker`, `QueueService`, `projects.ts` `queue.maxPending` | "A → B → C"; "limit 429"; review `#queue` sequential | ✅ |
+| 47 | At most one active run per conversation; atomic claims; safe across tabs and workers | `queue_runs_one_active`, `claim` (`SKIP LOCKED`) | "two tabs"; "two workers"; "racing claims"; review two-tab check; e2e queue UI | ✅ |
+| 48 | Lease + fencing; no transaction held during the model call; no blind regeneration | `heartbeat`, `fenced()`, `markProviderStarted` | "lease expired after the model call" (fenced writes refused, no reclaim); "lease expired before the model call" (requeued) | ✅ |
+| 49 | Idempotent submission (key, fingerprint, simultaneous duplicates, conflict, retry is a new attempt) | `QueueService.submit`, unique key index | "duplicate submissions" (5 at once → one 201); conflict 409; retry `attempts + 1`, `previous_run_id`; review `q-idempotent` | ✅ |
+| 50 | Stop: cancel, keep partial as cancelled, pause, explicit Resume | `stop`, `applyFinish` | "Stop/Resume"; race "Stop vs completion"; `ChatPanel.test.tsx`; e2e Stop; review `q-stop-resume` | ✅ |
+| 51 | Failure: shown, pauses, Retry / Skip / Resume | `finish(failed)`, `retry`, `skip` | "failure with Retry", "Skip"; `ChatPanel.test.tsx`; e2e failure; review `q-failure-*` | ✅ |
+| 52 | Edit / remove only while pending, optimistic versions; attachment ownership | `edit`, `remove`, `checkAttachments` | "edit and remove (stale, not_pending)"; race "remove vs claim"; review `q-edit-remove` | ✅ |
+| 53 | New conversation cancels the old one's pending items (with an explanation on failure) | `useChat.reset` → `clearQueue(old, upTo)` | `ChatPanel.test.tsx` "New chat cancels…" and "if New chat cannot cancel…" (notice); race "clear vs submission"; review `q-new-conversation` | ✅ |
+| 54 | Refresh / reconnect / restart: snapshots, offsets, no duplicate text or generation | `events` route, `watch`, `applyToken`, `recoverExpired`, `shutdown` | "refresh"; "SSE reconnect without duplication"; "graceful shutdown + restart"; "PostgreSQL restart"; e2e reload; `client-auth.test.ts` `applyToken` | ✅ |
+| 55 | Authorization of every operation; re-check at start; no tokens or prompts stored | `routes.ts`, `stillAuthorized`, retrieval at start | intruders get 404 on 10 operations; "revocation while waiting"; "no token, marker, CONTEXT or Bearer in queue records"; review `q-isolation`, `q-permission-change` | ✅ |
+| 56 | Expired auth pauses; Resume only with valid auth + explicit action; no automatic repeat | auth window, `requireLiveSession` | "expired auth pauses"; "inside clock tolerance cannot start work"; review `q-auth-expiry` | ✅ |
+| 57 | Clients: same contract in client, useChat, panel, widget, embed; stale callbacks ignored; en/ko; accessibility | `client/index.ts`, `useChat.ts`, `ChatPanel.tsx` | `ChatPanel.test.tsx` against the real server (9 tests incl. account switch) | ✅ |
+| 58 | Headless API documented with a working example | `examples/headless-queue.mjs`, INTEGRATION.md | run against the local API (see the PR) | ✅ |
+
 
 ## Not done yet
+
+- **Queue:**
+  - live tokens reach only the tabs connected to the process that runs the answer; tabs on other processes see the
+    text at each heartbeat (about 1.5 s);
+  - membership changes in the identity provider apply when the token expires (the server cannot re-ask the IdP);
+  - no per-tenant fairness beyond `maxActivePerOwner`; no admin UI for paused conversations (SQL and API only).
 
 - **Search scale:** an ANN index (HNSW) per embedding model; search is currently exact.
 - **Real identity provider:** connect a real IdP and the real Digital Twin search (see SECURITY.md §4). Only the

@@ -47,14 +47,17 @@ test("per-project knowledge and safe action buttons", async ({ page }) => {
   expect(new URL(page.url()).pathname).toBe("/");
 });
 
-test("Stop ends a streaming answer and keeps what arrived", async ({ page }) => {
+test("Stop ends a streaming answer, keeps what arrived, and pauses until Resume", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("chatbot-input").fill("Tell me something long");
   await page.getByTestId("chatbot-send").click();
   await expect(assistant(page)).toHaveAttribute("data-status", "streaming");
   await page.getByTestId("chatbot-stop").click();
   await expect(assistant(page)).toHaveAttribute("data-status", "cancelled");
+  await expect(page.getByTestId("chatbot-paused")).toHaveAttribute("data-reason", "stopped");
   await expect(page.getByTestId("chatbot-send")).toBeVisible();
+  await page.getByTestId("chatbot-resume").click();
+  await expect(page.getByTestId("chatbot-paused")).toHaveCount(0);
 });
 
 test("the headless client streams without the React components", async ({ page }) => {

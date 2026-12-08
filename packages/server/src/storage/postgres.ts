@@ -2,6 +2,7 @@
 import type { Conversation, Message } from "@triple-h/chatbot/protocol";
 import pg from "pg";
 import type { Reader } from "../auth/permissions.js";
+import { PostgresQueueStore } from "../queue/postgres.js";
 import { rrf } from "../rag/index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { publicAttachment, publicMessage } from "./memory.js";
@@ -15,10 +16,26 @@ export class PostgresConversationStore implements ConversationStore {
 
   constructor(private readonly pool: pg.Pool) {}
 
-  async createConversation(owner: Owner, title: string): Promise<Conversation> {
+  async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
+    const params = [owner.tenantId, owner.projectId, owner.subject, title, clientRequestId ?? null];
+    if (clientRequestId) {
+      // idempotent: a repeated request (same owner + key) returns the conversation the first one created
+      const { rows } = await this.pool.query(
+        `INSERT INTO conversations (tenant_id, project_id, user_id, title, client_request_id) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tenant_id, project_id, user_id, client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING
+         RETURNING id, project_id, title, created_at, updated_at`,
+        params,
+      );
+      if (rows[0]) return toConversation(rows[0]);
+      const again = await this.pool.query(
+        "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 AND client_request_id = $4",
+        [owner.tenantId, owner.projectId, owner.subject, clientRequestId],
+      );
+      return toConversation(again.rows[0]);
+    }
     const { rows } = await this.pool.query(
       "INSERT INTO conversations (tenant_id, project_id, user_id, title) VALUES ($1, $2, $3, $4) RETURNING id, project_id, title, created_at, updated_at",
-      [owner.tenantId, owner.projectId, owner.subject, title],
+      params.slice(0, 4),
     );
     return toConversation(rows[0]);
   }
@@ -269,7 +286,15 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
 
 export function createPostgresStorage(databaseUrl: string): { storage: Storage; pool: pg.Pool } {
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
-  return { storage: { conversations: new PostgresConversationStore(pool), knowledge: new PostgresKnowledgeStore(pool) }, pool };
+  const queue = new PostgresQueueStore(pool, databaseUrl);
+  const conversations = new PostgresConversationStore(pool);
+  const close = conversations.close.bind(conversations);
+  // closing the storage closes the queue's LISTEN connection as well
+  conversations.close = async () => {
+    await queue.close();
+    await close();
+  };
+  return { storage: { conversations, knowledge: new PostgresKnowledgeStore(pool), queue }, pool };
 }
 
 function toVector(v: number[]): string {

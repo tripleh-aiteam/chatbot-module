@@ -3,21 +3,43 @@
  * Used for local development, the showcase, and automated tests. Its replies say clearly that no model was called.
  */
 import { WITHHELD_ANSWER } from "../history.js";
-import type { ChatProvider, ProviderChunk, ProviderInput } from "./types.js";
+import { ProviderError, type ChatProvider, type ProviderChunk, type ProviderInput } from "./types.js";
 
 export class MockProvider implements ChatProvider {
   readonly kind = "mock";
   readonly model = "mock-1";
 
-  constructor(private readonly delayMs = 15) {}
+  private readonly failedOnce = new Set<string>();
+
+  /** `faults` enables development-only fault injection (see ProviderConfig "mock"); assertAuthPolicy refuses it in production. */
+  constructor(
+    private readonly delayMs = 15,
+    private readonly faults = false,
+  ) {}
 
   async *stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk> {
     const reply = mockReply(input);
-    for (const piece of chunk(reply)) {
+    const q = input.query;
+    const slow = this.faults && q.includes("[slow]");
+    // [hold]: after the first piece, wait 25 s (longer than the review page's 20-second token) so auth expiry can be seen
+    const hold = this.faults && q.includes("[hold]");
+    const onceKey = `${input.conversationId}|${q}`;
+    const fail = this.faults && (q.includes("[fail]") || (q.includes("[fail-once]") && !this.failedOnce.has(onceKey)));
+    const pieces = chunk(reply);
+    for (let i = 0; i < pieces.length; i++) {
       if (signal.aborted) return;
-      if (this.delayMs > 0) await sleep(this.delayMs, signal);
+      const delay = slow ? Math.max(this.delayMs, 120) : this.delayMs;
+      if (delay > 0) await sleep(delay, signal);
       if (signal.aborted) return;
-      yield { type: "text", delta: piece };
+      if (fail && i === Math.min(4, pieces.length - 1)) {
+        if (q.includes("[fail-once]")) this.failedOnce.add(onceKey);
+        throw new ProviderError("injected failure (development fault injection)", "injected_failure", true);
+      }
+      yield { type: "text", delta: pieces[i] };
+      if (hold && i === 0) {
+        await sleep(25_000, signal);
+        if (signal.aborted) return;
+      }
     }
     for (const action of mockActions(input)) yield { type: "action", action };
     yield { type: "usage", inputTokens: countWords(input.messages.map((m) => m.content).join(" ")), outputTokens: countWords(reply) };

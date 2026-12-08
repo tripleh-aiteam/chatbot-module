@@ -171,7 +171,9 @@ describe("example adapter configuration", () => {
       process.env.CHATBOT_REVIEW_UPSTREAM_SEARCH_URL = "http://127.0.0.1:1/search";
       process.env.CHATBOT_REVIEW_UPSTREAM_ACCESS_URL = "http://127.0.0.1:1/access";
       const registry = ProjectRegistry.fromFile(file);
-      expect(registry.ids()).toEqual(["review", "review-adapter"]);
+      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter"]);
+      const mock = registry.get("review-queue")!.provider;
+      expect(mock.kind === "mock" && mock.faults).toBe(true); // development-only fault injection, refused in production
       for (const p of registry.all()) {
         expect(p.auth.kind).toBe("verified");
         expect(p.auth.kind === "verified" && p.auth.jwt?.devOnly).toBe(true);

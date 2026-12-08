@@ -10,9 +10,10 @@ import { canRead, type Reader } from "../auth/permissions.js";
 import { terms } from "../embeddings/index.js";
 import { rrf } from "../rag/index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { MemoryQueueStore } from "../queue/memory.js";
 import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
-type MemConversation = Conversation & { tenantId: string; userId: string };
+type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
 export class MemoryConversationStore implements ConversationStore {
   readonly persistence = { mode: "memory", durable: false } as const;
@@ -20,9 +21,13 @@ export class MemoryConversationStore implements ConversationStore {
   private messages = new Map<string, StoredMessage[]>();
   private attachments = new Map<string, StoredAttachment>();
 
-  async createConversation(owner: Owner, title: string): Promise<Conversation> {
+  async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
+    if (clientRequestId) {
+      const existing = [...this.conversations.values()].find((c) => owns(c, owner) && c.clientRequestId === clientRequestId);
+      if (existing) return strip(existing);
+    }
     const now = new Date().toISOString();
-    const c: MemConversation = { id: randomUUID(), projectId: owner.projectId, tenantId: owner.tenantId, userId: owner.subject, title, createdAt: now, updatedAt: now };
+    const c: MemConversation = { id: randomUUID(), projectId: owner.projectId, tenantId: owner.tenantId, userId: owner.subject, title, createdAt: now, updatedAt: now, clientRequestId };
     this.conversations.set(c.id, c);
     this.messages.set(c.id, []);
     return strip(c);
@@ -42,6 +47,11 @@ export class MemoryConversationStore implements ConversationStore {
   }
 
   async addMessage(m: NewMessage): Promise<Message> {
+    return publicMessage(this.addMessageSync(m));
+  }
+
+  /** Synchronous variant for the memory queue store (keeps its operations atomic). */
+  addMessageSync(m: NewMessage): StoredMessage {
     const list = this.messages.get(m.conversationId);
     if (!list) throw new Error("conversation not found");
     const attachments = (m.attachmentIds ?? []).map((id) => this.attachments.get(id)).filter((a): a is StoredAttachment => !!a).map(publicAttachment);
@@ -60,10 +70,14 @@ export class MemoryConversationStore implements ConversationStore {
     list.push(msg);
     const c = this.conversations.get(m.conversationId)!;
     c.updatedAt = msg.createdAt;
-    return publicMessage(msg);
+    return msg;
   }
 
   async updateMessage(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status">> & { provenance?: Provenance; sourceRefs?: string[] }): Promise<void> {
+    this.updateMessageSync(id, patch);
+  }
+
+  updateMessageSync(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status">> & { provenance?: Provenance; sourceRefs?: string[] }): void {
     for (const list of this.messages.values()) {
       const msg = list.find((m) => m.id === id);
       if (msg) {
@@ -203,7 +217,8 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
 }
 
 export function createMemoryStorage(): Storage {
-  return { conversations: new MemoryConversationStore(), knowledge: new MemoryKnowledgeStore() };
+  const conversations = new MemoryConversationStore();
+  return { conversations, knowledge: new MemoryKnowledgeStore(), queue: new MemoryQueueStore(conversations) };
 }
 
 function owns(c: MemConversation, o: Owner): boolean {

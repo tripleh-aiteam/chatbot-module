@@ -32,23 +32,70 @@ forking the others.
 
 ## One chat turn
 
-1. `POST /v1/projects/:id/chat/stream`. The `onRequest` hook checks the origin against the project's list.
-   `withProject` then resolves the project, checks the bearer token if required, reads the user header, and applies
-   the rate limit.
-2. `ChatService.run`:
-   - loads or creates the conversation (scoped to project and user) and checks the attachments;
-   - reads the last `historyMessages` messages and saves the user message;
-   - creates the assistant message with status `interrupted` and emits `start`.
-3. Retrieval:
-   - **builtin:** embed the query, then run pgvector cosine search, full-text AND search and full-text OR search,
-     merged by reciprocal rank fusion;
-   - **http:** call the project's own search endpoint;
-   - if retrieval fails, the answer goes ahead without knowledge and a warning is logged.
-4. `buildPrompt` assembles the project prompt, the rules, the CONTEXT and ATTACHMENTS (marked as data, not
-   instructions), the history and the user message.
-5. The provider streams back. Text becomes `token` events. Actions go through `sanitizeAction` and become `action`
-   events. When the client disconnects, the request is aborted and the provider call stops.
-6. The answer is saved as `complete`, `interrupted` or `error`, and `done` or `error` is emitted.
+Since 2.2 every turn goes through the conversation's queue, including the compatibility routes `/chat` and
+`/chat/stream`.
+
+1. `POST …/queue` (or `/chat/stream`). The `onRequest` hook checks the origin. `withPrincipal` resolves the
+   project, verifies the identity and applies the rate limit. `QueueService.submit` validates the message and the
+   attachments and stores a `queued` item (idempotent by `clientSubmissionId`).
+2. `QueueWorker` (one per process) claims the next item of an idle conversation (see below) and calls
+   `ChatService.runQueued`:
+   - re-checks the owner's identity snapshot and membership, the authorization window and the attachments;
+   - saves the user message and creates the assistant message as `streaming` (provenance `unknown`);
+   - retrieves evidence **now**, with the current permissions (builtin: pgvector + full-text, merged by reciprocal
+     rank fusion; http: the project's own search, fail closed);
+   - `buildPrompt` assembles the project prompt, rules, CONTEXT and ATTACHMENTS (marked as data), history and the
+     message. The assembled prompt is never stored;
+   - marks the run `provider_started` durably, then calls the provider.
+3. Tokens are published to the conversation's event subscribers (`run.token` with offsets) and checkpointed with the
+   heartbeat. Actions go through `sanitizeAction`.
+4. The worker finishes the run with a fenced write: `completed`, `cancelled`, `failed` or `interrupted`, and the
+   answer message gets the same final status.
+
+## Message queue
+
+```
+browser tabs / headless clients
+   │  POST …/queue  (idempotent key)          GET …/events (SSE: snapshot + run.*)
+   ▼                                           ▲
+QueueService ── QueueStore (PostgreSQL | memory) ── QueueEvents (in-process) ◄── pg LISTEN chatbot_queue
+                     ▲  claim / heartbeat / finish (fenced)
+                QueueWorker (every API process) ──► ChatService.runQueued ──► retriever + provider
+```
+
+Tables (migration `003_message_queue.sql`):
+
+- `conversation_queues`: one row per conversation; its state (`idle`, `running`, `paused`), pause reason, version
+  and the owner's authorization window (`auth_principal` identity snapshot, `auth_valid_until`). Never a token.
+- `queue_items`: tenant, project, owner, conversation, `client_submission_id`, fingerprint (sha-256 of content,
+  attachments and options), position, state, content, version, attempts, error.
+  `UNIQUE (conversation_id, position)` and `UNIQUE (tenant, project, owner, conversation, client_submission_id)`.
+- `queue_runs`: one row per attempt (`attempt`, `previous_run_id`), with worker id, lease, heartbeat,
+  `provider_started` and the cancel flag. The heartbeat also checkpoints the answer text into the `streaming`
+  answer message. `queue_runs_one_active` is a partial unique index: one `running` run per conversation.
+
+How it stays correct:
+
+- **Atomic claim:** `FOR UPDATE SKIP LOCKED` on queued items of conversations whose queue is not paused and has no
+  running run; the unique index is the last line of defence. Lock order everywhere: queue row → items → runs →
+  messages, so operations do not deadlock.
+- **No transaction is held during the model call.** Claim, heartbeat and finish are short transactions.
+- **Lease and fencing:** the worker renews its lease with each heartbeat (default every 1.5 s, lease 30 s). Every
+  later write checks `run id + worker id + state = running`; a worker that lost its lease cannot commit anything.
+- **Recovery:** every tick, each process looks for expired leases of its projects. Lost before `provider_started`:
+  the item is requeued (nothing was generated). Lost after: the item becomes `interrupted` and the conversation
+  pauses `recovery` (no blind regeneration).
+- **Notifications:** every committed change sends `pg_notify('chatbot_queue', …)`. Each process LISTENs and pushes
+  new snapshots to its own SSE subscribers, so tabs connected to different processes see the same state. Tokens of
+  a run are pushed live only by the process that runs it; the others see the checkpointed text in snapshots.
+- **Limits:** `maxPending` per conversation (project `queue.maxPending`, default 10), `concurrency` per process
+  (default 8), `maxActivePerOwner` across processes (default 3, advisory lock), `maxRunMs` per answer
+  (default 5 min). These are `AppDeps.queue` options of `buildApp`.
+- **Memory mode** implements the same `QueueStore` contract synchronously in one process. It is for demos and tests:
+  a restart loses everything (`durable: false`).
+
+What lives only in the client: drafts in the input box, the "sending" state of a request in flight, and the
+dismissed notices. Everything else (order, pending list, Stop, pause, failures, recovery) comes from the server.
 
 ## Persistence
 
@@ -70,6 +117,9 @@ lock.
 
 - **Fastify + pg, without an ORM:** a small dependency surface and SQL that is easy to review.
 - **SSE over WebSockets:** answers are one-way streams; SSE works through proxies and is easy to consume from Node.
+  Commands (submit, Stop, Resume…) are plain HTTP requests, so each is authorized and idempotent on its own.
+- **PostgreSQL as the queue (no Redis, no separate service):** the queue must commit atomically with the
+  conversation's messages; row locks, a partial unique index and LISTEN/NOTIFY are enough at this scale.
 - **One project registry file:** projects are configuration, not code. Adding an application needs no code change.
 - **2.0.0 is a major version:** removing generated-code execution breaks the 1.x action contract (see MIGRATION.md).
 - **Built-in RAG is a baseline:** projects with mature RAG (Digital Twin) keep it and connect through the `http`

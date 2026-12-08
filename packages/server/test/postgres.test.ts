@@ -95,7 +95,7 @@ describe.skipIf(!url)("migration 002 on existing 2.0 records (fresh throw-away d
       await db.query(`INSERT INTO messages (conversation_id, role, content, citations) VALUES ($1, 'assistant', 'board said X', '[{"index":1,"sourceId":"board-2026","title":"Real board minutes","snippet":"X"}]')`, [conv.rows[0].id]);
       await db.query("INSERT INTO attachments (id, project_id, user_id, name, content_type, size_bytes, storage_key) VALUES (gen_random_uuid(), 'meeting-agent', 'alice', 'a.txt', 'text/plain', 1, 'k')");
 
-      expect(await migrate(dbUrl, () => {})).toEqual(["002_identity_permissions"]);
+      expect(await migrate(dbUrl, () => {}, { upTo: "002_identity_permissions" })).toEqual(["002_identity_permissions"]);
 
       const docs = (await db.query("SELECT source_id, tenant_id, namespace, visibility, classification, owner_subject FROM documents ORDER BY source_id")).rows;
       expect(docs).toEqual([
@@ -118,6 +118,16 @@ describe.skipIf(!url)("migration 002 on existing 2.0 records (fresh throw-away d
       expect(demoHits.map((h) => h.sourceId)).toEqual(["demo-meet-1"]);
       // a verified "alice" does not inherit the unverified legacy conversation
       expect(await storage.conversations.listConversations({ tenantId: "default", projectId: "meeting-agent", subject: "alice" })).toEqual([]);
+
+      // 003 (message queue) on the same 2.1-shaped records: existing messages keep their status; no queue rows appear
+      expect(await migrate(dbUrl, () => {})).toEqual(["003_message_queue"]);
+      expect((await db.query("SELECT role, status, provenance FROM messages ORDER BY created_at")).rows).toEqual([
+        { role: "user", status: "complete", provenance: "none" },
+        { role: "assistant", status: "complete", provenance: "unknown" },
+      ]);
+      expect((await db.query("SELECT count(*)::int AS n FROM conversation_queues")).rows[0].n).toBe(0);
+      await db.query("INSERT INTO messages (conversation_id, role, content, status) VALUES ($1, 'assistant', '', 'streaming')", [conv.rows[0].id]);
+      await expect(db.query("INSERT INTO messages (conversation_id, role, content, status) VALUES ($1, 'assistant', '', 'bogus')", [conv.rows[0].id])).rejects.toThrow(/messages_status_check/);
       await storage.conversations.close();
       await db.end();
     } finally {

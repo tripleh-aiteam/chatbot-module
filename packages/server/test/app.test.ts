@@ -23,14 +23,16 @@ describe("streamed chat", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toMatch(/text\/event-stream/);
     const names = events.map((e) => e.event);
-    expect(names[0]).toBe("start");
-    expect(names[1]).toBe("citations");
+    // 2.2: the turn goes through the server's queue, so "queued" comes first
+    expect(names[0]).toBe("queued");
+    expect(names[1]).toBe("start");
+    expect(names[2]).toBe("citations");
     expect(names.at(-1)).toBe("done");
     expect(names.filter((n) => n === "token").length).toBeGreaterThan(3);
     expect(text).toContain("Launch plan");
     expect(text).toContain("[1]");
 
-    const start = events[0].data as { conversationId: string; messageId: string };
+    const start = events[1].data as { conversationId: string; messageId: string };
     const messages = (await app.inject({ url: `/v1/projects/demo/conversations/${start.conversationId}/messages`, headers: { "x-chatbot-user": "alice" } })).json().messages;
     expect(messages.map((m: { role: string; status: string }) => [m.role, m.status])).toEqual([
       ["user", "complete"],

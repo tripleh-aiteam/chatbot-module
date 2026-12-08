@@ -7,8 +7,11 @@ import {
   USER_HEADER,
   formatSSE,
   type ChatRequest,
+  type ChatAction,
   type ChatResponse,
+  type ConversationEvent,
   type Citation,
+  type QueueItem,
   type HealthResponse,
   type Message,
   type StreamEvent,
@@ -18,7 +21,7 @@ import { DEFAULT_ALLOWED_TYPES, extractText, safeDisplayName, type AttachmentSto
 import { assertAuthPolicy, AuthError, Authenticator, type AuthPolicy } from "./auth/index.js";
 import { readerOf } from "./auth/permissions.js";
 import { toIdentity, type Principal } from "./auth/types.js";
-import { ChatError, ChatService, ownerOf } from "./chat-service.js";
+import { ChatError, ChatService, ownerOf, titleFrom, validateMessage } from "./chat-service.js";
 import { SERVER_VERSION, type ServerConfig } from "./config.js";
 import { publicProjectInfo, type ProjectConfig, type ProjectRegistry } from "./projects.js";
 import type { ChatProvider, PromptMessage } from "./providers/index.js";
@@ -26,6 +29,11 @@ import { BuiltinRetriever, EmbedderRegistry, HttpRetriever } from "./rag/index.j
 import { KnowledgeError, KnowledgeService } from "./rag/knowledge.js";
 import { publicAttachment, publicMessage } from "./storage/memory.js";
 import type { Storage, StoredMessage } from "./storage/types.js";
+import { QueueEvents } from "./queue/events.js";
+import { registerQueueRoutes } from "./queue/routes.js";
+import { QueueService, type QueueServiceOptions } from "./queue/service.js";
+import { QueueError } from "./queue/types.js";
+import { QueueWorker, type WorkerOptions } from "./queue/worker.js";
 
 export interface AppDeps {
   config: Pick<ServerConfig, "maxAttachmentBytes" | "logLevel"> & Partial<AuthPolicy>;
@@ -35,6 +43,8 @@ export interface AppDeps {
   /** Tests inject providers here; production builds them from projects.json. */
   providerFor?: (project: ProjectConfig) => ChatProvider;
   logger?: boolean;
+  /** Queue worker and authorization-window settings (tests shorten leases; see queue/worker.ts). */
+  queue?: WorkerOptions & QueueServiceOptions & { autoStart?: boolean };
 }
 
 const PROJECT_PATH = /^\/v1\/projects\/([^/?#]+)/;
@@ -43,6 +53,10 @@ declare module "fastify" {
   interface FastifyRequest {
     project?: ProjectConfig;
     principal?: Principal;
+  }
+  interface FastifyInstance {
+    /** The message queue (tests drive its worker directly). */
+    queue: QueueService;
   }
 }
 
@@ -70,6 +84,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     providerFor: deps.providerFor,
     log: app.log,
   });
+  const queueEvents = new QueueEvents();
+  const worker = new QueueWorker({ store: deps.storage.queue, chat, projects: deps.projects, conversations: deps.storage.conversations, events: queueEvents, log: app.log }, deps.queue);
+  const queue = new QueueService(deps.storage.queue, worker, queueEvents, deps.storage.conversations, deps.queue);
+  app.decorate("queue", queue);
+  if (deps.queue?.autoStart !== false) app.addHook("onReady", () => worker.start());
+  // graceful shutdown: running answers are cut, kept, and marked "interrupted" (the owner decides to retry or skip)
+  app.addHook("onClose", () => worker.shutdown());
   const limiter = new RateLimiter();
   const demoProjects = deps.projects.all().filter((p) => p.auth.kind === "demo").map((p) => p.id);
 
@@ -143,6 +164,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ChatError) return sendError(reply, err.status, err.code, err.message, err.retryable);
+    if (err instanceof QueueError) {
+      return reply.code(err.status).type("application/json").send({ error: { code: err.code, message: err.message, retryable: false, item: err.item } });
+    }
     if (err instanceof KnowledgeError) return sendError(reply, err.status, err.code, err.message);
     const e = err as { statusCode?: number; code?: string; message?: string };
     const status = e.statusCode ?? 500;
@@ -170,11 +194,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     conversations: await deps.storage.conversations.listConversations(ownerOf(req.principal!)),
   }));
 
-  app.post<P & { Body: { title?: string } }>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req, reply) => {
+  app.post<P & { Body: { title?: string; clientRequestId?: string } }>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req, reply) => {
     const title = typeof req.body?.title === "string" ? req.body.title.slice(0, 120) : "";
+    const key = req.body?.clientRequestId;
+    if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9._:-]{1,100}$/.test(key))) return sendError(reply, 400, "invalid_request_id", "clientRequestId: 1-100 letters, digits or . _ : -");
     reply.code(201);
-    return deps.storage.conversations.createConversation(ownerOf(req.principal!), title);
+    return deps.storage.conversations.createConversation(ownerOf(req.principal!), title, key);
   });
+
+  registerQueueRoutes(app, withPrincipal, queue);
 
   app.get<{ Params: { projectId: string; conversationId: string } }>(
     "/v1/projects/:projectId/conversations/:conversationId/messages",
@@ -203,30 +231,115 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
   }
 
-  app.post<P & { Body: ChatRequest }>("/v1/projects/:projectId/chat", { preHandler: withPrincipal }, async (req): Promise<ChatResponse> => {
-    const controller = new AbortController();
-    req.raw.on("close", () => req.raw.destroyed && controller.abort());
-    let error: StreamEvent | null = null;
-    const r = await chat.run(req.project!, req.principal!, req.body ?? ({} as ChatRequest), (e) => {
-      if (e.event === "error") error = e;
-    }, controller.signal);
-    if (error) {
-      const e = (error as Extract<StreamEvent, { event: "error" }>).data;
-      throw new ChatError(e.code === "knowledge_unavailable" ? 503 : 502, e.code, e.message, e.retryable);
+  /**
+   * One turn through the queue, for the single-request routes (/chat and /chat/stream): submit, then follow THIS item
+   * until it ends. The server owns the answer: closing the request does not stop it (POST …/queue/stop does).
+   * A paused conversation is refused (409 conversation_paused) instead of waiting for a Resume that may never come.
+   */
+  async function directTurn(project: ProjectConfig, principal: Principal, body: ChatRequest, emit: (e: StreamEvent) => void) {
+    const message = validateMessage(body);
+    let cid: string;
+    if (body.conversationId) {
+      await queue.requireConversation(principal, body.conversationId);
+      cid = body.conversationId;
+      const s = await queue.snapshot(project, principal, cid);
+      if (s.state === "paused") throw new ChatError(409, "conversation_paused", s.pauseMessage ?? "This conversation's queue is paused. Resume it first.");
+    } else {
+      // a retried request with the same clientSubmissionId reuses the conversation its first attempt created
+      const key = typeof body.clientSubmissionId === "string" ? `turn:${body.clientSubmissionId}`.slice(0, 100) : undefined;
+      cid = (await deps.storage.conversations.createConversation(ownerOf(principal), titleFrom(message), key)).id;
     }
+    const provider = chat.provider(project);
+    let item: QueueItem | undefined;
+    let runId: string | undefined;
+    let messageId = "";
+    let userMessageId = "";
+    let sent = 0;
+    let citations: Citation[] = [];
+    const actions: ChatAction[] = [];
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => (resolveDone = r));
+    const onEvent = (e: ConversationEvent) => {
+      if (!item) return;
+      if (e.event === "run.started" && e.data.itemId === item.id) {
+        runId = e.data.runId;
+        messageId = e.data.messageId;
+        userMessageId = e.data.userMessageId;
+        sent = 0;
+        emit({ event: "start", data: { conversationId: cid, userMessageId, messageId, provider: provider.kind, model: provider.model } });
+        return;
+      }
+      if (!runId || !("runId" in e.data) || e.data.runId !== runId) return;
+      if (e.event === "run.token" && e.data.offset === sent) {
+        sent += e.data.delta.length;
+        emit({ event: "token", data: { delta: e.data.delta } });
+      } else if (e.event === "run.citations") {
+        citations = e.data.citations;
+        emit({ event: "citations", data: { citations } });
+      } else if (e.event === "run.action") {
+        actions.push(e.data.action);
+        emit({ event: "action", data: { action: e.data.action } });
+      } else if (e.event === "run.finished") resolveDone();
+    };
+    const check = async () => {
+      if (!item) return;
+      const cur = await queue.getItem(principal, cid, item.id);
+      if (!cur || !["queued", "running"].includes(cur.state)) return resolveDone();
+      if (cur.state === "queued" && (await queue.snapshot(project, principal, cid)).state === "paused") resolveDone();
+    };
+    const pendingEvents: ConversationEvent[] = [];
+    const unsubscribe = queueEvents.subscribe(cid, (m) => {
+      if (m.type === "changed") void check();
+      else if (!item) pendingEvents.push(m.event);
+      else onEvent(m.event);
+    });
+    try {
+      const res = await queue.submit(project, principal, cid, body as never, { generateId: true });
+      item = res.item;
+      emit({ event: "queued", data: { conversationId: cid, itemId: item.id, position: item.position, clientSubmissionId: item.clientSubmissionId, created: res.created } });
+      for (const e of pendingEvents.splice(0)) onEvent(e);
+      await check();
+      await done;
+      const final = (await queue.getItem(principal, cid, item.id))!;
+      // reconcile with what was saved (a run in another process, or a repeated submission of a finished item)
+      const stored = final.answerMessageId ? (await deps.storage.conversations.listMessages(cid)).find((m) => m.id === final.answerMessageId) : undefined;
+      if (stored && !runId) {
+        messageId = stored.id;
+        emit({ event: "start", data: { conversationId: cid, userMessageId: final.userMessageId ?? "", messageId, provider: provider.kind, model: provider.model } });
+      }
+      if (stored?.citations?.length && !citations.length) {
+        citations = stored.citations;
+        emit({ event: "citations", data: { citations } });
+      }
+      const text = stored?.content ?? "";
+      if (text.length > sent) emit({ event: "token", data: { delta: text.slice(sent) } });
+      return { conversationId: cid, item: final, messageId, text, citations, actions };
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  const turnError = (item: QueueItem): ChatError | null => {
+    if (item.state === "queued") return new ChatError(409, "conversation_paused", "The conversation's queue is paused, so this message is waiting. Resume the queue to continue.");
+    if (item.state === "failed" || item.state === "interrupted") {
+      return new ChatError(item.error?.code === "knowledge_unavailable" ? 503 : 502, item.error?.code ?? "failed", item.error?.message ?? "The answer failed.", true);
+    }
+    return null;
+  };
+
+  app.post<P & { Body: ChatRequest }>("/v1/projects/:projectId/chat", { preHandler: withPrincipal }, async (req): Promise<ChatResponse> => {
+    const r = await directTurn(req.project!, req.principal!, req.body ?? ({} as ChatRequest), () => undefined);
+    const err = turnError(r.item);
+    if (err) throw err;
+    const status = r.item.state === "completed" ? "complete" : "cancelled";
     return {
       conversationId: r.conversationId,
-      message: { id: r.messageId, conversationId: r.conversationId, role: "assistant", content: r.text, citations: r.citations.length ? r.citations : undefined, createdAt: new Date().toISOString(), status: r.status },
+      message: { id: r.messageId, conversationId: r.conversationId, role: "assistant", content: r.text, citations: r.citations.length ? r.citations : undefined, createdAt: new Date().toISOString(), status },
       actions: r.actions.length ? r.actions : undefined,
     };
   });
 
   app.post<P & { Body: ChatRequest }>("/v1/projects/:projectId/chat/stream", { preHandler: withPrincipal }, async (req, reply) => {
-    const controller = new AbortController();
-    let finished = false;
-    reply.raw.on("close", () => {
-      if (!finished) controller.abort();
-    });
     // validate before switching to a stream, so bad requests get a normal JSON error
     const body = req.body ?? ({} as ChatRequest);
     if (typeof body.message !== "string" || !body.message.trim()) return sendError(reply, 400, "empty_message", "message is empty.");
@@ -241,16 +354,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
     reply.raw.write(": stream open\n\n");
     const send = (e: StreamEvent) => {
-      if (!reply.raw.writableEnded) reply.raw.write(formatSSE(e));
+      if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.write(formatSSE(e));
     };
     try {
-      await chat.run(req.project!, req.principal!, body, send, controller.signal);
+      const r = await directTurn(req.project!, req.principal!, body, send);
+      const err = turnError(r.item);
+      if (err) send({ event: "error", data: { code: err.code, message: err.message, retryable: err.retryable } });
+      else send({ event: "done", data: { messageId: r.messageId, finishReason: r.item.state === "completed" ? "stop" : "cancelled" } });
     } catch (e) {
-      const ce = e instanceof ChatError ? e : null;
+      const ce = e instanceof ChatError ? e : e instanceof QueueError ? new ChatError(e.status, e.code, e.message) : null;
       if (!ce) app.log.error({ err: e }, "stream failed");
       send({ event: "error", data: { code: ce?.code ?? "internal", message: ce?.message ?? "Something went wrong on the server.", retryable: ce ? ce.retryable : true } });
     } finally {
-      finished = true;
       reply.raw.end();
     }
   });

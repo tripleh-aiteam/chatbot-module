@@ -1,7 +1,79 @@
 # Migration guide
 
+- [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.1 -> 2.2: server-side message queue
+
+In 2.1 the queue lived in the browser tab: closing the tab lost it, and Stop and failures were decided by the
+client. In 2.2 the server owns it (see [docs/PROTOCOL.md](docs/PROTOCOL.md#message-queue-22)). Nothing changes for
+identity or document permissions.
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API** (Ctrl+C / SIGTERM). This is a 2.1 server, so it has no queue yet; nothing is lost.
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `003_message_queue.sql`:
+   - adds the tables `conversation_queues`, `queue_items` and `queue_runs`;
+   - adds `conversations.client_request_id` (idempotent conversation creation);
+   - widens the message status check to `complete`, `streaming`, `cancelled`, `interrupted` and `error`.
+   Existing messages keep their status; no existing row is rewritten.
+3. **Start the API.** It refuses to start while a migration is pending, and never falls back to memory.
+4. **Update the clients** to `@triple-h/chatbot` 2.2.0 (the `useChat`, `ChatPanel`, `ChatWidget` and embed all use
+   the queue). Older clients keep working through `/chat` and `/chat/stream`, which now go through the queue.
+
+### Behaviour changes callers can see
+
+- `/chat/stream` emits `queued` before `start`. Closing the stream **no longer stops** the answer; call
+  `POST …/queue/stop` to stop it.
+- `/chat` and `/chat/stream` answer `409 conversation_paused` while a conversation is paused (after Stop, a failure,
+  an expired sign-in or a restart). Resume, Retry or Skip it first.
+- Answers are created as `streaming`, not `interrupted`; `cancelled` is a new final status.
+- `useChat`: `send()` returns a promise of `SendResult`; `stop`, `reset`, `dequeue` and `clearQueue` are async;
+  new `resume`, `retry`, `skip`, `editQueued`, `queueState`, `pauseReason`, `attention`, `connection`, `notice`.
+  The `stream` option is ignored. `ChatTurn.status` adds `interrupted`.
+- `ChatClient`: new `submit`, `queue`, `watch`, `editQueued`, `removeQueued`, `clearQueue`, `stopQueue`,
+  `resumeQueue`, `retryQueued`, `skipQueued`, plus `applyToken` and `newId`.
+
+### Restart behaviour
+
+| What was happening | After a graceful stop (SIGTERM / Ctrl+C) | After a crash or kill |
+|---|---|---|
+| Messages waiting | still `queued`; answered after the restart, in order | same |
+| An answer in progress | `interrupted` (`server_shutdown`); conversation paused `recovery` | after the 30 s lease: `interrupted` + `recovery` if the model had been called, otherwise put back in the queue |
+| A paused conversation | stays paused | stays paused |
+
+An interrupted answer is never regenerated on its own: the user (or an operator) chooses Retry or Skip.
+
+### Recovery commands (operator)
+
+Through the API, as the conversation's owner (`$BASE` = `…/v1/projects/<project>/conversations/<cid>`):
+
+```bash
+curl -s  "$BASE/queue" -H "authorization: Bearer $TOKEN"                                   # state, pending, attention
+curl -sX POST "$BASE/queue/items/<itemId>/retry" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"version":N}'
+curl -sX POST "$BASE/queue/items/<itemId>/skip"  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"version":N}'
+curl -sX POST "$BASE/queue/resume" -H "authorization: Bearer $TOKEN"
+```
+
+Read-only inspection in PostgreSQL (`psql "$DATABASE_URL"`):
+
+```sql
+-- paused conversations and why
+SELECT conversation_id, project_id, owner_subject, pause_reason, updated_at FROM conversation_queues WHERE state = 'paused';
+-- running answers and their leases (an expired lease is recovered automatically within one tick)
+SELECT id, conversation_id, worker_id, lease_until, provider_started FROM queue_runs WHERE state = 'running';
+-- items waiting for a decision
+SELECT id, conversation_id, state, attempts, error_code FROM queue_items WHERE decision_pending;
+```
+
+Do not edit these tables by hand while the API runs; use the endpoints, which keep versions, order and fencing
+consistent.
+
+### Memory mode
+
+`CHATBOT_STORAGE=memory` has the same queue rules but nothing survives a restart. The UI badge and
+`QueueSnapshot.durable: false` say so.
 
 ## 2.0 -> 2.1: verified identity and document permissions
 

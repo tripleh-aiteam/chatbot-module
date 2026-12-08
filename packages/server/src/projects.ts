@@ -90,7 +90,11 @@ export interface KnowledgePolicy {
 }
 
 export type ProviderConfig =
-  | { kind: "mock"; delayMs?: number }
+  /**
+   * faults (DEVELOPMENT ONLY, refused in production): messages containing [slow] answer slowly, [fail] fail after a
+   * partial answer, [fail-once] fail the first time only, [hold] pauses 25 s after the first piece. Used by the local queue review page and tests.
+   */
+  | { kind: "mock"; delayMs?: number; faults?: boolean }
   | { kind: "ollama"; baseUrl?: string; model: string; options?: Record<string, unknown> }
   | { kind: "openai-compatible"; baseUrl: string; model: string; apiKey?: string; extraBody?: Record<string, unknown> }
   | {
@@ -159,6 +163,8 @@ export interface ProjectConfig {
   rateLimitPerMinute?: number;
   /** Allow document management from browsers (default false: server-to-server only). Identity is required either way. */
   allowBrowserIngest?: boolean;
+  /** Message queue: most pending (not yet started) messages per conversation (default 10, server-enforced). */
+  queue?: { maxPending?: number };
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -242,6 +248,9 @@ function validateProject(p: ProjectConfig): void {
   }
   if ((p.provider.kind === "ollama" || p.provider.kind === "openai-compatible") && !p.provider.model) {
     throw new Error(`${where}: provider.model is required for ${p.provider.kind}`);
+  }
+  if (p.queue?.maxPending !== undefined && (!Number.isInteger(p.queue.maxPending) || p.queue.maxPending < 1 || p.queue.maxPending > 100)) {
+    throw new Error(`${where}: queue.maxPending must be an integer from 1 to 100`);
   }
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);

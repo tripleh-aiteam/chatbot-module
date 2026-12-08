@@ -1,4 +1,4 @@
-# Security model of the reference server (2.1)
+# Security model of the reference server (2.2)
 
 This page is for engineers who integrate or operate the chatbot server. It covers identity, document permissions,
 upstream delegation, and what is still missing.
@@ -195,6 +195,41 @@ Until then, the review project `review-adapter` exercises the contract against t
   - Documents: 200,000 characters.
   - Rate limit: per IP and project, applied before authentication so that credential guessing is throttled too.
     The default is 60 per minute; the local review projects raise it because every fictional user shares 127.0.0.1.
+
+## 5a. Queued messages (2.2)
+
+A queued message runs later, possibly after the user closed the tab. These rules keep it from doing anything the
+user could not do at that moment.
+
+- **Every operation is authorized.** Read, submit, edit, remove, clear, Stop, Resume, Retry, Skip and the event
+  stream all need the verified owner of the conversation. Anyone else (another user, another tenant) gets `404`.
+- **Authorization window.** Each authenticated queue request of the owner stores an identity snapshot (subject,
+  tenant, project, roles, groups, method) and a "valid until" time: the token's `exp`, or 5 minutes for demo and
+  service identities. **The token itself is never stored.** An item may start only inside that window.
+- **Expired sign-in pauses; it never repeats.** If the window has passed when the next item would start, the
+  conversation pauses with `auth_required`. Signing in again does not resume it on its own: the user presses Resume
+  (an explicit action) with a valid token.
+- **No clock tolerance for starting work.** The JWT check accepts a little clock skew (`clockToleranceSeconds`,
+  default 30). Submit, Resume, Retry and Skip additionally require that `exp` has not passed, so a just-expired
+  token can read but cannot start anything (`401 token_expired`).
+- **Re-checked at start, not at submit.** When an item starts, the worker checks:
+  - the identity snapshot against the project's **current** configuration (tenant, auth mode, the service still
+    being allowed);
+  - that the conversation and the attachments still belong to the owner;
+  - the evidence, retrieved with the document permissions in force **then**. A document unshared while a message
+    waits is not used.
+
+  Membership comes from the token (`chatbot_projects` claim). A membership change made in the identity provider
+  therefore takes effect when the authorization window ends, at the latest at the token's expiry. Keep tokens short.
+- **Nothing sensitive in queue records.** Items store the user's message, attachment ids and non-sensitive options
+  (`context` is capped at 4 KB). Assembled prompts, retrieved evidence and tokens are never stored
+  (`queue.test.ts` checks the records for a token, a marker document text and `Bearer`).
+- **Partial text of a lost run** stays `streaming` with provenance `unknown` and is never sent to the model as
+  history, so it cannot bypass a later revocation.
+- **Fault injection is development-only.** The mock provider's `faults` option (`[slow]`, `[fail]`,
+  `[fail-once]`, `[hold]`) is refused when `CHATBOT_ENV` is not `development`.
+- **Limits:** at most `queue.maxPending` waiting messages per conversation (default 10, `429 queue_full`), and at
+  most 3 conversations of one owner answered at the same time.
 
 ## 6. Development keys
 

@@ -1,4 +1,5 @@
 import type { AttachmentRef, Citation, Conversation, Message, PersistenceInfo } from "@triple-h/chatbot/protocol";
+import type { QueueStore } from "../queue/types.js";
 import type { KnowledgeStore } from "../rag/types.js";
 
 /** The verified owner of conversations and attachments: tenant + project + subject (from the Principal). */
@@ -45,7 +46,8 @@ export interface StoredAttachment extends AttachmentRef {
  */
 export interface ConversationStore {
   readonly persistence: PersistenceInfo;
-  createConversation(owner: Owner, title: string): Promise<Conversation>;
+  /** With clientRequestId, a repeated request returns the conversation the first one created (idempotent). */
+  createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation>;
   getConversation(owner: Owner, id: string): Promise<Conversation | null>;
   listConversations(owner: Owner, limit?: number): Promise<Conversation[]>;
   addMessage(message: NewMessage): Promise<Message>;
@@ -63,6 +65,8 @@ export interface ConversationStore {
 export interface Storage {
   conversations: ConversationStore;
   knowledge: KnowledgeStore;
+  /** Server-authoritative message queue (queue/types.ts). */
+  queue: QueueStore;
 }
 
 export class NotFoundError extends Error {

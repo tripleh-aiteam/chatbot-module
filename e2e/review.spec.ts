@@ -1,18 +1,19 @@
 import { expect, test } from "@playwright/test";
 
-// The five local review sections run against the REAL API with fictional users signed by the dev IdP.
+// The local review sections run against the REAL API with fictional users signed by the dev IdP.
 // Needs development keys (`npm run auth:dev-setup`); the Playwright web server runs it with --if-missing.
-const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter"];
+const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue"];
 
 for (const id of SECTIONS) {
   test(`review page: every ${id} check passes against the real API`, async ({ page }) => {
-    test.setTimeout(60_000);
+    const long = id === "queue"; // includes a 30-second sign-in expiry scenario
+    test.setTimeout(long ? 240_000 : 60_000);
     await page.goto(`/review.html#${id}`);
     const section = page.getByTestId(`review-${id}`);
     await section.getByTestId(`run-${id}`).click();
     const total = await section.locator("[data-testid^=check-]").count();
     expect(total).toBeGreaterThan(0);
-    await expect.poll(async () => section.locator("[data-state=pass], [data-state=fail]").count(), { timeout: 50_000 }).toBe(total);
+    await expect.poll(async () => section.locator("[data-state=pass], [data-state=fail]").count(), { timeout: long ? 230_000 : 50_000 }).toBe(total);
     const failed = await section.locator("[data-state=fail]").allInnerTexts();
     expect(failed, failed.join(" | ")).toEqual([]);
     await expect(section.getByTestId(`summary-${id}`)).toHaveText(`${total}/${total} passed`);
@@ -32,4 +33,69 @@ test("review page: chat as a fictional user, queue a second question while the f
   await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(2, { timeout: 20_000 });
   await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
   await expect(panel.getByTestId("chatbot-turn-assistant")).toHaveCount(2);
+});
+
+test("queue UI: Stop pauses, Resume continues, and a second tab and a reload show the same server queue", async ({ browser }) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const open = async (p: typeof page) => {
+    await p.goto("/review.html#queue");
+    const section = p.getByTestId("review-queue");
+    await section.locator("summary").click();
+    return section.getByTestId("chatbot-panel");
+  };
+  const panel = await open(page);
+  await panel.getByTestId("chatbot-new-chat").click();
+  await panel.getByTestId("chatbot-input").fill("[slow] first, answered slowly");
+  await panel.getByTestId("chatbot-input").press("Enter");
+  await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "streaming", { timeout: 15_000 });
+  await panel.getByTestId("chatbot-input").fill("second, waits");
+  await panel.getByTestId("chatbot-input").press("Enter");
+  await expect(panel.getByTestId("chatbot-queued-item")).toHaveAttribute("data-status", "queued");
+
+  // a second tab (same browser, same fictional user) sees the same queue from the server
+  const tab2 = await context.newPage();
+  const panel2 = await open(tab2);
+  await expect(panel2.getByTestId("chatbot-queued-text")).toHaveText("second, waits", { timeout: 15_000 });
+
+  // Stop in tab 2: the answer in tab 1 becomes "cancelled" and the queue pauses in both tabs
+  await panel2.getByTestId("chatbot-stop").click();
+  await expect(panel.getByTestId("chatbot-paused")).toHaveAttribute("data-reason", "stopped", { timeout: 15_000 });
+  await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "cancelled");
+  await expect(panel2.getByTestId("chatbot-paused")).toBeVisible();
+
+  // reload tab 1: still paused, the waiting message is still there (nothing was answered meanwhile)
+  await page.reload();
+  const again = await open(page);
+  await expect(again.getByTestId("chatbot-paused")).toBeVisible({ timeout: 15_000 });
+  await expect(again.getByTestId("chatbot-queued-text")).toHaveText("second, waits");
+  await expect(again.getByTestId("chatbot-turn-user")).toHaveCount(1);
+
+  await again.getByTestId("chatbot-resume").click();
+  await expect(again.getByTestId("chatbot-turn-user")).toHaveCount(2, { timeout: 15_000 });
+  await expect(again.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(panel2.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(again.getByTestId("chatbot-queue")).toHaveCount(0);
+  await context.close();
+});
+
+test("queue UI: a failure offers Retry and Skip; nothing is retried on its own", async ({ page }) => {
+  await page.goto("/review.html#queue");
+  const section = page.getByTestId("review-queue");
+  await section.locator("summary").click();
+  const panel = section.getByTestId("chatbot-panel");
+  await panel.getByTestId("chatbot-new-chat").click();
+  await panel.getByTestId("chatbot-input").fill(`[fail-once] e2e ${Date.now()}`);
+  await panel.getByTestId("chatbot-input").press("Enter");
+  await panel.getByTestId("chatbot-input").fill("after the failure");
+  await panel.getByTestId("chatbot-input").press("Enter");
+  await expect(panel.getByTestId("chatbot-paused")).toHaveAttribute("data-reason", "failed", { timeout: 15_000 });
+  await expect(panel.getByTestId("chatbot-attention-item")).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(1); // "after the failure" did not start
+  await panel.getByTestId("chatbot-retry").click();
+  await expect(panel.getByTestId("chatbot-turn-user")).toHaveCount(2, { timeout: 20_000 });
+  await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(panel.getByTestId("chatbot-paused")).toHaveCount(0);
 });

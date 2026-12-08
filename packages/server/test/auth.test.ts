@@ -198,6 +198,11 @@ describe("demo identity and deployment policy", () => {
     await expect(build([secureProject("TEST_AUTH_PUBKEY")], { environment: "production" })).resolves.toBeTruthy();
   });
 
+  it("refuses development fault injection (mock provider faults) in production", async () => {
+    const faulty = secureProject("TEST_AUTH_PUBKEY", { provider: { kind: "mock", faults: true } });
+    await expect(build([faulty], { environment: "production" })).rejects.toThrow(/fault injection/);
+  });
+
   it("labels demo identity in health, project info and /me", async () => {
     const { app } = await testApp();
     expect((await app.inject("/v1/health")).json().auth).toEqual({ environment: "development", demoProjects: ["demo"] });

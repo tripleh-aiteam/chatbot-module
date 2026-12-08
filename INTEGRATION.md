@@ -141,8 +141,30 @@ import { ChatWidget, ChatPanel } from "@triple-h/chatbot/react";
 the page's static files, then follow [examples/embed.html](examples/embed.html). It renders inside a Shadow DOM, so
 page CSS cannot break it.
 
-**Headless:** `ChatClient` from `@triple-h/chatbot/client`. See
-[examples/headless-node.mjs](examples/headless-node.mjs).
+**Headless:** `ChatClient` from `@triple-h/chatbot/client`. Two styles:
+
+- one question, one streamed answer: `client.stream(…)` — [examples/headless-node.mjs](examples/headless-node.mjs);
+- the message queue (several messages, answered in order by the server, even after the script exits):
+  [examples/headless-queue.mjs](examples/headless-queue.mjs).
+
+```ts
+import { ChatClient, applyToken, newId } from "@triple-h/chatbot/client";
+
+const client = new ChatClient({ baseUrl, projectId: "law-agent", getToken });
+const { id: cid } = await client.createConversation("Memo review", newId()); // idempotent creation
+const view = client.watch(cid, {
+  onEvent: (e) => {
+    if (e.event === "snapshot") renderQueue(e.data);                       // authoritative state
+    if (e.event === "run.token") text = applyToken(text, e.data.offset, e.data.delta) ?? text; // never twice
+  },
+  onAuthRequired: () => showSignIn(),                                       // then watch() again
+});
+// one key per message, generated once: a retry with the same key never creates a second answer
+await client.submit(cid, { clientSubmissionId: newId(), message: "Summarise the memo" });
+await client.submit(cid, { clientSubmissionId: newId(), message: "And the risks?" });
+// controls: stopQueue, resumeQueue, retryQueued, skipQueued, editQueued, removeQueued, clearQueue
+view.close(); // only stops watching; the server keeps answering
+```
 
 **Installing the package in another repository:** while it is not published to a registry, either:
 - add it as a workspace or `file:` dependency on `…/chatbot-module/packages/chatbot` and run its build; or
@@ -160,8 +182,16 @@ page CSS cannot break it.
   `x-chatbot-on-behalf-of`.
 - **Demo projects** (development only). The page passes `userId`, which is sent as the unverified `x-chatbot-user`
   header and labelled "Demo identity" in the UI.
-- **Typing while an answer streams.** Users may keep typing and sending while an answer streams. Messages are
-  queued and sent one after another; see [docs/PROTOCOL.md](docs/PROTOCOL.md#one-answer-at-a-time-per-conversation-client-queue).
+- **Typing while an answer streams (2.2).** Users may keep sending while an answer is generated. The **server**
+  keeps the messages in order and answers them one at a time, even if the tab closes. The panel lists them with
+  their position and lets the user edit or remove a waiting message, Clear, Stop and Resume, and Retry or Skip after
+  a failure. Stop and failures pause the conversation until the user decides; nothing is repeated on its own.
+  Tabs of the same user and conversation show the same state. See
+  [docs/PROTOCOL.md](docs/PROTOCOL.md#message-queue-22).
+  - `queue.maxPending` in the project config sets the limit (1–100, default 10).
+  - With token sign-in, pass `userId` as well if you want each user's last conversation remembered separately in
+    the browser (`persistConversation`, default on). It is only a storage key; the server identifies the user from
+    the token.
 
 Read [docs/SECURITY.md](docs/SECURITY.md) before exposing the API beyond loopback.
 

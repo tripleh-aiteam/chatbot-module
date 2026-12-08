@@ -1,8 +1,9 @@
 /**
- * The chat pipeline used by every chat route:
- *   verified principal -> conversation (tenant + project + subject) -> save user message
- *   -> retrieve knowledge THE PRINCIPAL MAY READ (filtered in the store / by the upstream) -> protect history
- *   -> build prompt -> stream from the project's provider -> sanitize actions -> save the answer with its provenance.
+ * The chat pipeline. Conversation turns run through the server-authoritative queue (queue/): a request submits an item;
+ * the queue worker claims it and calls runQueued():
+ *   retrieve knowledge THE PRINCIPAL MAY READ NOW (filtered in the store / by the upstream) -> protect history
+ *   -> build prompt -> stream from the project's provider -> sanitize actions. The worker saves the answer with its
+ *   provenance (fenced by run ownership).
  *
  * Unauthorised content never reaches a model call: retrieval is filtered before ranking, earlier answers whose sources
  * are no longer readable are replaced in model input (history.ts), and a failed permission-aware search fails the turn
@@ -41,14 +42,19 @@ export interface ChatDeps {
   log: FastifyBaseLogger;
 }
 
-export interface RunResult {
-  conversationId: string;
-  messageId: string;
+export interface QueuedTurnResult {
   text: string;
   citations: Citation[];
   actions: ChatAction[];
-  finishReason: "stop" | "length" | "cancelled";
+  /** interrupted: the signal stopped it (Stop, lost ownership, time limit or shutdown; the worker knows which). */
   status: "complete" | "interrupted" | "error";
+  error?: { code: string; message: string };
+  /** False when the turn ended before the model was called (nothing was generated). */
+  modelCalled: boolean;
+  /** What the answer depends on (citations + inherited from earlier answers it was shown). */
+  sourceRefs: string[];
+  usage?: { inputTokens?: number; outputTokens?: number };
+  finishReason?: "stop" | "length" | "cancelled";
 }
 
 const DEFAULT_SYSTEM = "You are a helpful assistant inside the {project} application.";
@@ -108,7 +114,7 @@ export class ChatService {
     const history: PromptMessage[] = [];
     const dependsOn = new Set<string>();
     for (const m of messages) {
-      if (m.status === "error" || !m.content) continue;
+      if (m.status === "error" || m.status === "streaming" || !m.content) continue;
       if (m.role !== "assistant") {
         history.push({ role: "user", content: m.content });
       } else if (usable(m)) {
@@ -142,61 +148,48 @@ export class ChatService {
     };
   }
 
-  /** Persistent turn. `emit` receives v2 stream events; it is a no-op collector for the single-shot route. */
-  async run(project: ProjectConfig, principal: Principal, req: ChatRequest, emit: (e: StreamEvent) => void, signal: AbortSignal): Promise<RunResult> {
-    const message = validateMessage(req);
-    const store = this.deps.conversations;
-    const owner = ownerOf(principal);
-
-    let conversation = req.conversationId ? await store.getConversation(owner, req.conversationId) : null;
-    if (req.conversationId && !conversation) throw new ChatError(404, "conversation_not_found", "This conversation does not exist for this user.");
-    if (!conversation) conversation = await store.createConversation(owner, titleFrom(message));
-
-    const attachmentIds = req.attachmentIds ?? [];
-    if (attachmentIds.length > MAX_ATTACHMENTS_PER_MESSAGE) throw new ChatError(400, "too_many_attachments", `At most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message.`);
-    if (attachmentIds.length && !project.attachments?.enabled) throw new ChatError(400, "attachments_disabled", "This project does not accept attachments.");
-    const attachments = attachmentIds.length ? await store.getAttachments(owner, attachmentIds) : [];
-    if (attachments.length !== attachmentIds.length) throw new ChatError(400, "attachment_not_found", "One or more attachments were not found.");
-
-    const stored = await store.listMessages(conversation.id, project.historyMessages ?? 12);
-
-    const userMessage = await store.addMessage({ conversationId: conversation.id, role: "user", content: message, attachmentIds });
-    const answer = await store.addMessage({ conversationId: conversation.id, role: "assistant", content: "", status: "interrupted" });
-    const provider = this.provider(project);
-    emit({ event: "start", data: { conversationId: conversation.id, userMessageId: userMessage.id, messageId: answer.id, provider: provider.kind, model: provider.model } });
-
-    const language: Language = req.language && req.language !== "auto" ? req.language : detectLanguage(message);
-    const useKnowledge = req.useKnowledge ?? true;
+  /**
+   * One queued turn, executed by the queue worker AFTER it claimed the item and created its messages (queue/worker.ts).
+   * Everything that depends on permissions is evaluated NOW, not at submission time: retrieval is filtered for the
+   * principal's current access, earlier answers whose sources became unreadable are withheld, and attachments must
+   * still belong to the owner. `beforeModelCall` durably marks that the model is about to be called (from then on a
+   * lost run's outcome is unknown); it returns false when the worker lost the run, and the model is then not called.
+   */
+  async runQueued(
+    project: ProjectConfig,
+    principal: Principal,
+    turn: { conversationId: string; message: string; language?: Language | "auto"; useKnowledge?: boolean; context?: Record<string, unknown>; attachments: StoredAttachment[]; earlier: StoredMessage[] },
+    emit: (e: StreamEvent) => void,
+    signal: AbortSignal,
+    beforeModelCall: () => Promise<boolean>,
+  ): Promise<QueuedTurnResult> {
+    const message = validateMessage({ message: turn.message });
+    const language: Language = turn.language && turn.language !== "auto" ? turn.language : detectLanguage(message);
     let citations: Citation[];
     let history: PromptMessage[];
     let inherited: string[];
     try {
-      // Permissions are evaluated here, once per turn (see docs/SECURITY.md, "Requests in progress").
-      citations = useKnowledge ? await this.retrieve(project, principal, message, signal) : [];
-      ({ history, dependsOn: inherited } = await this.modelHistory(project, principal, stored, signal));
+      // Permissions are evaluated here, when the item starts (see docs/SECURITY.md, "Queued messages").
+      citations = (turn.useKnowledge ?? true) ? await this.retrieve(project, principal, message, signal) : [];
+      ({ history, dependsOn: inherited } = await this.modelHistory(project, principal, turn.earlier, signal));
     } catch (e) {
+      if (signal.aborted) return { text: "", citations: [], actions: [], status: "interrupted", modelCalled: false, sourceRefs: [] };
       if (!(e instanceof ChatError)) throw e;
-      await store.updateMessage(answer.id, { status: "error" });
-      emit({ event: "error", data: { code: e.code, message: e.message, retryable: e.retryable } });
-      return { conversationId: conversation.id, messageId: answer.id, text: "", citations: [], actions: [], finishReason: "stop", status: "error" };
+      return { text: "", citations: [], actions: [], status: "error", error: { code: e.code, message: e.message }, modelCalled: false, sourceRefs: [] };
     }
     if (citations.length) emit({ event: "citations", data: { citations } });
-
-    const result = await this.generate(project, provider, principal, {
-      conversationId: conversation.id,
+    const sourceRefs = [...new Set([...citationRefs(project, citations), ...inherited])];
+    if (!(await beforeModelCall())) return { text: "", citations, actions: [], status: "interrupted", modelCalled: false, sourceRefs };
+    const result = await this.generate(project, this.provider(project), principal, {
+      conversationId: turn.conversationId,
       message,
       language,
       history,
       citations,
-      attachments,
-      context: req.context,
+      attachments: turn.attachments,
+      context: turn.context,
     }, emit, signal);
-
-    const sourceRefs = [...new Set([...citationRefs(project, citations), ...inherited])];
-    const provenance: Provenance = sourceRefs.length ? "tracked" : "none";
-    await store.updateMessage(answer.id, { content: result.text, citations: citations.length ? citations : undefined, status: result.status, provenance, sourceRefs });
-    if (result.status === "complete") emit({ event: "done", data: { messageId: answer.id, finishReason: result.finishReason, usage: result.usage } });
-    return { conversationId: conversation.id, messageId: answer.id, text: result.text, citations, actions: result.actions, finishReason: result.finishReason, status: result.status };
+    return { text: result.text, citations, actions: result.actions, status: result.status, error: result.error, modelCalled: true, sourceRefs, usage: result.usage, finishReason: result.finishReason };
   }
 
   /**
@@ -264,8 +257,9 @@ export class ChatService {
       if (signal.aborted) return { text, actions, finishReason: "cancelled" as const, status: "interrupted" as const, usage };
       const pe = e instanceof ProviderError ? e : new ProviderError((e as Error).message, "provider_failed", true);
       this.deps.log.error({ project: project.id, provider: provider.kind, code: pe.code, err: pe.message }, "provider failed");
-      emit({ event: "error", data: { code: pe.code, message: "The model service could not answer right now.", retryable: pe.retryable } });
-      return { text, actions, finishReason, status: "error" as const, usage };
+      const error = { code: pe.code, message: "The model service could not answer right now." };
+      emit({ event: "error", data: { ...error, retryable: pe.retryable } });
+      return { text, actions, finishReason, status: "error" as const, usage, error };
     }
     if (signal.aborted) return { text, actions, finishReason: "cancelled" as const, status: "interrupted" as const, usage };
     return { text, actions, finishReason, status: "complete" as const, usage };
@@ -298,7 +292,7 @@ export function buildPrompt(
   return [{ role: "system", content: system.join("\n\n") }, ...input.history, { role: "user", content: input.message + note }];
 }
 
-function validateMessage(req: Pick<ChatRequest, "message">): string {
+export function validateMessage(req: Pick<ChatRequest, "message">): string {
   if (typeof req.message !== "string") throw new ChatError(400, "invalid_message", "message must be a string.");
   const message = req.message.trim();
   if (!message) throw new ChatError(400, "empty_message", "message is empty.");
@@ -306,7 +300,7 @@ function validateMessage(req: Pick<ChatRequest, "message">): string {
   return message;
 }
 
-function titleFrom(message: string): string {
+export function titleFrom(message: string): string {
   const t = message.replace(/\s+/g, " ").trim();
   return t.length > 60 ? `${t.slice(0, 57)}…` : t;
 }

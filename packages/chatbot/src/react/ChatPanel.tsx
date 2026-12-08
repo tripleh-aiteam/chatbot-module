@@ -47,10 +47,32 @@ const TEXT = {
     reconnect: "Reconnect",
     reconnectFailed: "Still not signed in.",
     queued: "Queued",
-    queuedHint: "Sent in order after the current answer.",
-    queuePaused: "Paused until you reconnect.",
+    queuedHint: "Answered in this order, one at a time.",
+    queuePaused: "Paused: nothing starts until you press Resume.",
     clearQueue: "Clear",
     queueFull: "The queue is full. Wait for an answer or remove a queued message.",
+    sending: "Sending…",
+    waiting: "Waiting",
+    edit: "Edit",
+    save: "Save",
+    cancel: "Cancel",
+    resume: "Resume",
+    retry: "Retry",
+    skip: "Skip",
+    paused: "Paused",
+    interrupted: "Interrupted: the outcome is unknown and it was not repeated automatically.",
+    failedAnswer: "This answer failed.",
+    reconnecting: "Connection lost. Reconnecting… (answers continue on the server)",
+    dismiss: "Dismiss",
+    needsDecision: "Needs a decision",
+    resetFailed: "The previous conversation's waiting messages could not be cancelled. They stay in that conversation (never in this one); open it again to remove them.",
+    conflict: "That message changed or has already started. The list was refreshed.",
+    pauseText: {
+      stopped: "Stopped. Waiting messages start only when you press Resume.",
+      failed: "An answer failed. Retry it, or Skip it to continue with the next message.",
+      auth_required: "Your sign-in expired before the next message could start. Sign in again (Reconnect), then press Resume.",
+      recovery: "An answer was interrupted (for example the server restarted). Its outcome is unknown, so it was not repeated. Retry or Skip it.",
+    },
   },
   ko: {
     placeholder: "메시지를 입력하세요…",
@@ -70,10 +92,32 @@ const TEXT = {
     reconnect: "다시 연결",
     reconnectFailed: "아직 로그인되지 않았습니다.",
     queued: "대기 중",
-    queuedHint: "현재 답변이 끝나면 순서대로 보냅니다.",
-    queuePaused: "다시 연결할 때까지 일시 중지됨.",
+    queuedHint: "이 순서대로 하나씩 답변합니다.",
+    queuePaused: "일시 중지됨: 다시 시작을 누를 때까지 시작하지 않습니다.",
     clearQueue: "모두 지우기",
     queueFull: "대기열이 가득 찼습니다. 답변을 기다리거나 대기 중인 메시지를 지우세요.",
+    sending: "보내는 중…",
+    waiting: "대기",
+    edit: "수정",
+    save: "저장",
+    cancel: "취소",
+    resume: "다시 시작",
+    retry: "다시 시도",
+    skip: "건너뛰기",
+    paused: "일시 중지됨",
+    interrupted: "중단됨: 결과를 알 수 없어 자동으로 반복하지 않았습니다.",
+    failedAnswer: "답변에 실패했습니다.",
+    reconnecting: "연결이 끊겼습니다. 다시 연결하는 중… (답변은 서버에서 계속됩니다)",
+    dismiss: "닫기",
+    needsDecision: "결정 필요",
+    resetFailed: "이전 대화의 대기 중인 메시지를 취소하지 못했습니다. 그 메시지는 이전 대화에만 남아 있으며(이 대화로 옮겨지지 않음), 이전 대화를 다시 열어 지울 수 있습니다.",
+    conflict: "그 메시지는 이미 변경되었거나 시작되었습니다. 목록을 새로 고쳤습니다.",
+    pauseText: {
+      stopped: "중지했습니다. 대기 중인 메시지는 다시 시작을 눌러야 시작됩니다.",
+      failed: "답변에 실패했습니다. 다시 시도하거나 건너뛰어 다음 메시지로 진행하세요.",
+      auth_required: "다음 메시지를 시작하기 전에 로그인이 만료되었습니다. 다시 로그인(다시 연결)한 뒤 다시 시작을 누르세요.",
+      recovery: "답변이 중단되었습니다(예: 서버 재시작). 결과를 알 수 없어 반복하지 않았습니다. 다시 시도하거나 건너뛰세요.",
+    },
   },
 } as const;
 
@@ -109,22 +153,34 @@ export function ChatPanel(props: ChatPanelProps) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [chat.turns]);
 
-  // While an answer streams, Enter/Send queues the message (it is sent after the current answer, in order).
+  // While an answer is generated, Enter/Send adds the message to the server's queue (answered after, in order).
   function submit(e?: FormEvent) {
     e?.preventDefault();
     const text = input;
     const files = pending;
     if (!text.trim() && !files.length) return;
-    if (!chat.busy && !chat.queue.length && chat.authRequired) return;
-    if (chat.queue.length >= (chatOptions.maxQueue ?? 10) && (chat.busy || chat.queue.length)) return setQueueFull(true);
+    if (chat.authRequired) return;
+    if ((chat.busy || chat.queue.length || chat.queueState !== "idle") && chat.queue.length >= chat.queueLimit) return setQueueFull(true);
     setQueueFull(false);
     setInput("");
     setPending([]);
-    void chat.send(text, files);
+    void chat.send(text, files).then((r) => {
+      if (r === "full") {
+        setQueueFull(true);
+        setInput((cur) => cur || text);
+      }
+    });
   }
 
   function sendChip(text: string) {
     void chat.send(text).then((r) => setQueueFull(r === "full"));
+  }
+
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  async function saveEdit() {
+    if (!editing) return;
+    await chat.editQueued(editing.id, editing.text);
+    setEditing(null);
   }
 
   async function onFile(file: File | undefined) {
@@ -197,7 +253,7 @@ export function ChatPanel(props: ChatPanelProps) {
             {t.demoIdentity}
           </span>
         )}
-        <button type="button" onClick={chat.reset} style={ghostButton}>
+        <button type="button" data-testid="chatbot-new-chat" onClick={() => void chat.reset()} style={ghostButton}>
           {t.newChat}
         </button>
         {headerExtra}
@@ -214,6 +270,19 @@ export function ChatPanel(props: ChatPanelProps) {
             {reconnectFailed && <span style={{ marginLeft: 8 }}>{t.reconnectFailed}</span>}
           </div>
         )}
+        {chat.notice && (
+          <div role="alert" data-testid="chatbot-notice" style={{ border: "1px solid #C77700", borderRadius: 8, padding: "6px 10px", background: "#FFF8EC", fontSize: 12 }}>
+            {chat.noticeKind === "reset_failed" ? t.resetFailed : chat.noticeKind === "conflict" ? t.conflict : chat.notice}{" "}
+            <button type="button" style={linkButton} onClick={chat.dismissNotice}>
+              {t.dismiss}
+            </button>
+          </div>
+        )}
+        {chat.connection === "reconnecting" && (
+          <div role="status" data-testid="chatbot-connection" style={{ fontSize: 12, color: "#5B6270" }}>
+            {t.reconnecting}
+          </div>
+        )}
         {!chat.turns.length && greeting && <Bubble role="assistant">{greeting}</Bubble>}
         {!chat.turns.length && chat.project?.suggestions?.length ? (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -227,6 +296,31 @@ export function ChatPanel(props: ChatPanelProps) {
         {chat.turns.map((turn) => (
           <TurnView key={turn.id} turn={turn} t={t} primary={primary} onAction={runAction} onReply={sendChip} />
         ))}
+        {chat.queueState === "paused" && (
+          <div role="status" data-testid="chatbot-paused" data-reason={chat.pauseReason} style={{ border: "1px solid #C77700", borderRadius: 8, padding: "8px 10px", background: "#FFF8EC" }}>
+            <strong>{t.paused}.</strong> {chat.pauseReason ? t.pauseText[chat.pauseReason] : chat.pauseMessage}
+            {chat.attention.map((item) => (
+              <div key={item.id} data-testid="chatbot-attention-item" data-state={item.state} style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6, fontSize: 12 }}>
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {t.needsDecision}: “{item.content}”{item.error ? ` (${item.error.message})` : ""}
+                </span>
+                <button type="button" data-testid="chatbot-retry" style={ghostButton} disabled={chat.authRequired} onClick={() => void chat.retry(item.id)}>
+                  {t.retry}
+                </button>
+                <button type="button" data-testid="chatbot-skip" style={ghostButton} disabled={chat.authRequired} onClick={() => void chat.skip(item.id)}>
+                  {t.skip}
+                </button>
+              </div>
+            ))}
+            {!chat.attention.length && (
+              <div style={{ marginTop: 6 }}>
+                <button type="button" data-testid="chatbot-resume" style={ghostButton} disabled={chat.authRequired} onClick={() => void chat.resume()}>
+                  {t.resume}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {(pending.length > 0 || uploading || uploadError) && (
@@ -248,25 +342,60 @@ export function ChatPanel(props: ChatPanelProps) {
         <div data-testid="chatbot-queue" aria-live="polite" style={{ padding: "6px 14px", borderTop: "1px solid #E6E8EC", display: "flex", flexDirection: "column", gap: 4 }}>
           {chat.queue.length > 0 && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#5B6270" }}>
-              <strong>
-                {t.queued} ({chat.queue.length})
+              <strong data-testid="chatbot-queue-count">
+                {t.queued} ({chat.queue.length}/{chat.queueLimit})
               </strong>
-              <span style={{ flex: 1 }}>{chat.authRequired ? t.queuePaused : t.queuedHint}</span>
-              <button type="button" data-testid="chatbot-queue-clear" style={linkButton} onClick={() => { chat.clearQueue(); setQueueFull(false); }}>
+              <span style={{ flex: 1 }}>{chat.queueState === "paused" ? t.queuePaused : t.queuedHint}</span>
+              <button type="button" data-testid="chatbot-queue-clear" style={linkButton} onClick={() => { void chat.clearQueue(); setQueueFull(false); }}>
                 {t.clearQueue}
               </button>
             </div>
           )}
-          {chat.queue.map((q) => (
-            <div key={q.id} data-testid="chatbot-queued-item" style={{ ...chipStatic, display: "flex", gap: 6, borderRadius: 8, alignItems: "center" }}>
-              <span style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {q.text || q.attachments.map((a) => `📎 ${a.name}`).join(" ")}
-              </span>
-              <button type="button" aria-label={`${t.remove} ${q.text}`} style={linkButton} onClick={() => { chat.dequeue(q.id); setQueueFull(false); }}>
-                ×
-              </button>
-            </div>
-          ))}
+          <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 4 }}>
+            {chat.queue.map((q, i) => (
+              <li key={q.id} data-testid="chatbot-queued-item" data-status={q.status} style={{ ...chipStatic, display: "flex", gap: 6, borderRadius: 8, alignItems: "center" }}>
+                <span aria-hidden style={{ color: "#5B6270", minWidth: 18 }}>{i + 1}.</span>
+                {editing?.id === q.id ? (
+                  <>
+                    <input
+                      data-testid="chatbot-queued-edit-input"
+                      aria-label={`${t.edit} ${q.text}`}
+                      value={editing.text}
+                      onChange={(e) => setEditing({ id: q.id, text: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void saveEdit();
+                        if (e.key === "Escape") setEditing(null);
+                      }}
+                      style={{ flex: 1, font: "inherit", fontSize: 12 }}
+                    />
+                    <button type="button" data-testid="chatbot-queued-save" style={linkButton} onClick={() => void saveEdit()}>
+                      {t.save}
+                    </button>
+                    <button type="button" style={linkButton} onClick={() => setEditing(null)}>
+                      {t.cancel}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span data-testid="chatbot-queued-text" style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {q.text || q.attachments.map((a) => `📎 ${a.name}`).join(" ")}
+                    </span>
+                    <span style={{ fontSize: 11, color: "#5B6270" }}>{q.status === "sending" ? t.sending : t.waiting}</span>
+                    {q.status === "queued" && (
+                      <>
+                        <button type="button" data-testid="chatbot-queued-edit" aria-label={`${t.edit} ${q.text}`} style={linkButton} onClick={() => setEditing({ id: q.id, text: q.text })}>
+                          ✎
+                        </button>
+                        <button type="button" data-testid="chatbot-queued-remove" aria-label={`${t.remove} ${q.text}`} style={linkButton} onClick={() => { void chat.dequeue(q.id); setQueueFull(false); }}>
+                          ×
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </li>
+            ))}
+          </ol>
           {queueFull && <span role="alert" style={{ fontSize: 12, color: "#D64545" }}>{t.queueFull}</span>}
         </div>
       )}
@@ -296,7 +425,7 @@ export function ChatPanel(props: ChatPanelProps) {
           style={{ flex: 1, resize: "none", padding: "8px 10px", border: "1px solid #E6E8EC", borderRadius: 8, font: "inherit" }}
         />
         {chat.busy && (
-          <button type="button" data-testid="chatbot-stop" onClick={chat.stop} style={{ ...primaryButton, background: "#5B6270" }}>
+          <button type="button" data-testid="chatbot-stop" onClick={() => void chat.stop()} style={{ ...primaryButton, background: "#5B6270" }}>
             {t.stop}
           </button>
         )}
@@ -304,7 +433,7 @@ export function ChatPanel(props: ChatPanelProps) {
           type="submit"
           data-testid="chatbot-send"
           style={{ ...primaryButton, background: primary }}
-          disabled={(chat.authRequired && !chat.busy) || (!input.trim() && !pending.length)}
+          disabled={chat.authRequired || (!input.trim() && !pending.length)}
         >
           {t.send}
         </button>
@@ -332,7 +461,8 @@ function TurnView({
         {turn.text || (turn.status === "streaming" ? "…" : "")}
         {turn.attachments?.length ? <div style={{ fontSize: 12, opacity: 0.8 }}>{turn.attachments.map((a) => `📎 ${a.name}`).join("  ")}</div> : null}
         {turn.status === "cancelled" && <div style={{ fontSize: 12, opacity: 0.7 }}>{t.stopped}</div>}
-        {turn.status === "error" && <div role="alert" style={{ fontSize: 12, color: "#D64545" }}>{turn.error}</div>}
+        {turn.status === "interrupted" && <div style={{ fontSize: 12, color: "#C77700" }}>{t.interrupted}</div>}
+        {turn.status === "error" && <div role="alert" style={{ fontSize: 12, color: "#D64545" }}>{turn.error ?? t.failedAnswer}</div>}
       </Bubble>
       {turn.citations?.length ? <Sources citations={turn.citations} label={t.sources} /> : null}
       {turn.actions?.map((a, i) =>

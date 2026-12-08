@@ -62,3 +62,34 @@ describe("ChatClient with a token callback (verified projects)", () => {
     expect(seen).toEqual([true]);
   });
 });
+
+describe("queue client contract", () => {
+  it("submit retries a network failure with the SAME key, and never retries a 401", async () => {
+    const { ChatClient: C } = await import("../src/client/index");
+    const bodies: string[] = [];
+    let n = 0;
+    const flaky = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body));
+      if (n++ === 0) throw new TypeError("network down");
+      return json(201, { item: { id: "i1" }, created: true, snapshot: {} });
+    }) as unknown as typeof fetch;
+    const res = await new C({ baseUrl: "http://x", projectId: "p", fetch: flaky }).submit("c1", { clientSubmissionId: "key-1", message: "hi" });
+    expect(res.created).toBe(true);
+    expect(bodies).toHaveLength(2);
+    expect(new Set(bodies.map((b) => JSON.parse(b).clientSubmissionId))).toEqual(new Set(["key-1"]));
+
+    const denied = vi.fn(async () => unauth()) as unknown as typeof fetch;
+    const err = (await new C({ baseUrl: "http://x", projectId: "p", fetch: denied, getToken: () => "t" }).submit("c1", { message: "hi" }).catch((e) => e)) as ChatbotError;
+    expect(err.authRequired).toBe(true);
+    expect(denied).toHaveBeenCalledTimes(1);
+  });
+
+  it("applyToken drops text the client already has (reconnect after a snapshot)", async () => {
+    const { applyToken } = await import("../src/client/index");
+    expect(applyToken("", 0, "Hello")).toBe("Hello");
+    expect(applyToken("Hello", 0, "Hello")).toBe("Hello"); // duplicate
+    expect(applyToken("Hello wor", 6, "world")).toBe("Hello world"); // overlap
+    expect(applyToken("Hello", 5, " world")).toBe("Hello world");
+    expect(applyToken("Hi", 5, "gap")).toBeNull(); // a gap: resynchronize from a snapshot
+  });
+});

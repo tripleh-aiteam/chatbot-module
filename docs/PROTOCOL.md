@@ -30,10 +30,11 @@ Every path is relative to the backend's base URL.
 | `GET /v1/projects/:id` | — | `ProjectInfo`: name, greeting, suggestions, features (`streaming`, `rag`, `attachments`, `persistence`), provider kind and model, `auth: { mode: "demo" \| "verified" }`. Never prompts, URLs or keys. Needs no credential. |
 | `GET /v1/projects/:id/me` | — | `Identity { subject, tenantId, projectId, roles, groups, method, demo }` as verified by the server |
 | `GET /v1/projects/:id/conversations` | — | `{ conversations: Conversation[] }` for this user |
-| `POST /v1/projects/:id/conversations` | `{ title? }` | `201 Conversation` |
+| `POST /v1/projects/:id/conversations` | `{ title?, clientRequestId? }` | `201 Conversation`. With `clientRequestId`, a repeat returns the same conversation (`200`). |
 | `GET /v1/projects/:id/conversations/:cid/messages` | — | `{ messages: Message[] }`, oldest first; `404` if the conversation belongs to someone else |
-| `POST /v1/projects/:id/chat` | `ChatRequest` | `ChatResponse { conversationId, message, actions? }` |
-| `POST /v1/projects/:id/chat/stream` | `ChatRequest` | `text/event-stream` of the events below |
+| `POST /v1/projects/:id/chat` | `ChatRequest` | `ChatResponse { conversationId, message, actions? }`. Goes through the queue; `409 conversation_paused` when the conversation is paused. |
+| `POST /v1/projects/:id/chat/stream` | `ChatRequest` | `text/event-stream` of the events below. Goes through the queue (first event `queued`). Closing it does **not** stop the answer. |
+| *queue endpoints* | | see [Message queue](#message-queue-22) below |
 | `POST /v1/projects/:id/attachments` | multipart, field `file` | `201 AttachmentRef { id, name, contentType, sizeBytes, textExtracted }` |
 | `POST /v1/projects/:id/documents` | `{ sourceId?, title, text, url?, visibility?, users?, groups? }` | `201 DocumentInfo`. Private unless `visibility` says otherwise and the caller may share. The source id is scoped to the caller's namespace. Built-in RAG only; browsers need `allowBrowserIngest`. |
 | `GET /v1/projects/:id/documents` | — | `{ documents: DocumentInfo[] }`: only what the caller may read |
@@ -59,7 +60,9 @@ with an empty snippet means the caller can no longer read that source. The store
 
 ## Stream events
 
-Events usually arrive in this order: `start`, `citations?`, `token*`, `action*`, then `done` or `error`.
+Events usually arrive in this order: `queued`, `start`, `citations?`, `token*`, `action*`, then `done` or `error`.
+`queued` (2.2) carries `{ conversationId, itemId, position, clientSubmissionId, created }`: the request became a
+queue item and waits for earlier messages of the conversation.
 
 ```
 event: start
@@ -97,21 +100,120 @@ The server and the client both pass every action through `sanitizeAction`. Anyth
 
 ## Message status
 
-The assistant message is created with status `interrupted` when an answer starts. It becomes `complete` when the
-answer ends normally, or `error` when the provider fails. It stays `interrupted` if the client disconnects. A server
-crash therefore never leaves an answer marked as complete when it was not.
+| Status | Meaning |
+|---|---|
+| `streaming` | The answer is being generated (or its outcome is not known yet). Never sent to the model as history. |
+| `complete` | Finished normally. |
+| `cancelled` | Stopped by the user. The partial text is kept and shown as stopped. |
+| `interrupted` | The run was lost after the model call started (server shutdown or crash, lost lease). The outcome is unknown; it is **not** regenerated automatically. |
+| `error` | The provider or the evidence check failed, or the answer exceeded the time limit (`time_limit`, default 5 minutes). |
 
-## One answer at a time per conversation (client queue)
+Answers are created as `streaming` with provenance `unknown`. A crashed run therefore never leaves an answer marked
+`complete`, and its partial text is never sent to the model as history.
 
-- The server streams one answer per request. A conversation's turns are meant to run in order.
-- The React hook (`useChat`, and so `ChatPanel`, `ChatWidget` and the embed) lets the user keep typing while an
-  answer streams. Each new message is **queued** in the client and sent after the current answer ends, in order, on
-  the same conversation.
-- The queue holds 10 messages by default (`maxQueue`). Queued messages can be removed; "New chat" clears them.
-- Stop cancels only the current answer.
-- After a 401 the queue pauses until Reconnect. Queued messages were never sent, so sending them afterwards
-  repeats nothing.
-- Headless clients that want the same behaviour await each `stream()` before starting the next one.
+## Message queue (2.2)
+
+The server owns the queue. Order, Stop, failures and recovery are decided and stored by the API (PostgreSQL in
+`postgres` mode; in `memory` mode the same rules apply but nothing survives a restart, and `QueueSnapshot.durable`
+is `false`). Clients only display it.
+
+### Endpoints
+
+All need the caller's own conversation; another user's or tenant's conversation id gets `404`, as if it did not
+exist. `BASE` is `/v1/projects/:id/conversations/:cid`.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET BASE/queue` | — | `QueueSnapshot` |
+| `POST BASE/queue` | `{ clientSubmissionId, message, attachmentIds?, language?, context?, useKnowledge? }` | `201 { item, created: true, snapshot }`; a repeat of the same key and content: `200 { item, created: false, snapshot }` (the original); same key, other content: `409 idempotency_conflict`; full: `429 queue_full` |
+| `PATCH BASE/queue/items/:itemId` | `{ message, attachmentIds?, version }` | `QueueItem`. Only while `queued`: `409 stale_version` or `409 not_pending` otherwise. |
+| `DELETE BASE/queue/items/:itemId?version=N` | — | `QueueItem` (now `cancelled`); same `409`s |
+| `POST BASE/queue/clear` | `{ upToPosition? }` | `{ cancelled, snapshot }`. Cancels waiting items (up to that position, so messages another tab queued after it stay). |
+| `POST BASE/queue/stop` | — | `QueueSnapshot`. Cancels the running answer (if any) and pauses (`stopped`). |
+| `POST BASE/queue/resume` | — | `QueueSnapshot`. Ends the pause; skips items still waiting for a decision. Needs an unexpired token. |
+| `POST BASE/queue/items/:itemId/retry` | `{ version }` | `QueueSnapshot`. A failed or interrupted item runs again as a new attempt (`attempts + 1`, linked to the previous run), in its original place. |
+| `POST BASE/queue/items/:itemId/skip` | `{ version }` | `QueueSnapshot`. Leaves the item as it is and continues with the next one. |
+| `GET BASE/events` | — | `text/event-stream` of conversation events (below) |
+
+`clientSubmissionId`: 1–100 characters `[A-Za-z0-9._:-]`, generated **once** per message by the client and reused on
+every retry. It is scoped to tenant, project, owner and conversation. Duplicates sent at the same moment are resolved
+atomically: one `201`, the others `200` with the same item.
+
+### Snapshot
+
+```ts
+QueueSnapshot {
+  conversationId, version, limit, durable,
+  state: "idle" | "running" | "paused",
+  pauseReason?: "stopped" | "failed" | "auth_required" | "recovery",
+  pauseMessage?,                       // user-facing explanation
+  pending: QueueItem[],                // queued, in order
+  active?: { item, runId, messageId?, text, cancelRequested },   // text = the answer so far
+  attention: QueueItem[],              // failed / interrupted items waiting for Retry or Skip
+  authValidUntil?,
+}
+QueueItem { id, conversationId, clientSubmissionId, position, state, content, attachmentIds, version, attempts,
+            userMessageId?, answerMessageId?, error?: { code, message }, needsDecision, createdAt, updatedAt }
+```
+
+Item states: `queued`, `running`, `completed`, `failed`, `cancelled`, `interrupted`. The conversation state
+(`idle`, `running`, `paused`) is stored separately from the items.
+
+### Events (`GET BASE/events`)
+
+```
+id: s12
+event: snapshot
+data: { …QueueSnapshot… }
+
+event: run.started    data: {"runId","itemId","userMessageId","messageId"}
+event: run.citations  data: {"runId","messageId","citations":[…]}
+event: run.token      data: {"runId","messageId","offset":0,"delta":"The notice "}
+event: run.action     data: {"runId","messageId","action":{…}}
+event: run.finished   data: {"runId","itemId","messageId","state":"completed"}
+event: auth_expired   data: {}
+```
+
+- The first event is always a snapshot. After every change another snapshot follows.
+- There is no replay. A client that reconnects gets a fresh snapshot, whose `active.text` holds the answer so far.
+  `run.token.offset` lets it drop text it already has (`applyToken` in the client), so nothing is shown twice.
+- `auth_expired` is sent, and the stream ends, when the token that opened it expires. Reconnect with a new token.
+- Closing the stream changes nothing on the server.
+
+### Lifecycle
+
+1. **Submit:** the item is stored as `queued` with the next position.
+2. **Claim:** when the conversation is `idle` and has no running item, a worker claims the first `queued` item
+   atomically, marks it `running` and starts a run with a lease.
+3. **Start checks:** the worker checks again the owner's identity snapshot, project membership, the authorization
+   window (see SECURITY.md), the attachments and, through retrieval, the current document permissions.
+4. **Generation:** tokens are published live and checkpointed with the heartbeat.
+5. **Finish:** `completed` and the next item may start automatically. `failed` or `interrupted` pauses the
+   conversation until Retry, Skip or Resume. `cancelled` (Stop) pauses it until Resume.
+
+### Guarantees and what is not guaranteed
+
+- At most one running answer per conversation, across tabs, processes and workers (a unique index on running
+  runs, plus row locks).
+- Items start in submission order; an item starts only after the previous one finished.
+- A stale worker cannot write: every write after the claim is fenced by run id, worker id and `running` state.
+- **At-most-once generation per attempt, not exactly-once delivery.** If a run is lost **after** the model call
+  started, the item becomes `interrupted` and the conversation pauses (`recovery`): the outcome is unknown, so it is
+  never regenerated without a user decision. If it is lost **before** the model call, it is put back in the queue
+  automatically (nothing was generated).
+- Retry is an explicit new attempt, linked to the previous run.
+
+### Disconnect, close, Stop, shutdown, provider failure
+
+| Event | Server effect |
+|---|---|
+| Network drop / event stream closed | Nothing. The answer continues; the client resynchronizes from a snapshot. |
+| Tab closed | Nothing. Waiting messages are still answered, in order. |
+| Stop | The running answer becomes `cancelled` (partial text kept); the conversation pauses `stopped`; nothing starts until Resume. |
+| Graceful server shutdown (SIGTERM / SIGINT) | Running answers become `interrupted` (`server_shutdown`); their conversations pause `recovery`. Waiting items stay `queued`. |
+| Crash / kill | After the lease expires (30 s), another process (or the restarted one) marks the run lost: `interrupted` + `recovery` if the model call had started, otherwise requeued. |
+| Provider failure | `failed` with a user-safe error; the conversation pauses `failed`. Details stay in the server log. |
+| Sign-in expired before the next item | The conversation pauses `auth_required`; Resume needs a valid token. |
 
 ## Legacy 1.x routes
 

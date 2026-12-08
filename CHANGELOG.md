@@ -24,6 +24,47 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.2.0] — 2026-12-08
+
+### Server-side message queue
+
+Users can keep sending while an answer is generated. The server, not the browser tab, now owns the queue.
+
+#### Server
+- PostgreSQL tables `conversation_queues`, `queue_items`, `queue_runs` (migration `003_message_queue.sql`); memory
+  mode has the same rules, marked non-durable.
+- One running answer per conversation across tabs and processes: atomic claims (`SKIP LOCKED`), a partial unique
+  index, leases with heartbeats and fenced writes. No transaction is held during the model call.
+- Idempotent submissions (`clientSubmissionId`, fingerprinted; reused key with other content → `409`) and
+  idempotent conversation creation (`clientRequestId`).
+- Stop cancels the running answer (partial text kept as `cancelled`) and pauses; Resume is explicit. Failures pause
+  with Retry (a new attempt linked to the previous run) and Skip. Edit and remove only while waiting, with versions.
+- Restart: waiting items survive; an answer lost after the model call is `interrupted` and never regenerated
+  automatically; one lost before the model call is requeued.
+- Identity: each request stores an identity snapshot and a validity window (never a token). An expired window
+  pauses with `auth_required`; starting work (submit, Resume, Retry, Skip) needs an unexpired token, with no clock
+  tolerance. Evidence and attachments are re-checked when an item starts.
+- `GET …/events`: snapshot + `run.*` events with token offsets; `auth_expired` when the token ends. Event streams
+  end cleanly on server shutdown.
+- `/chat` and `/chat/stream` go through the queue (`queued` event first; a disconnect no longer stops the answer;
+  `409 conversation_paused`).
+- Development-only fault injection for the mock provider (`faults`: `[slow]`, `[fail]`, `[fail-once]`, `[hold]`),
+  refused in production.
+
+#### Clients
+- `ChatClient`: `submit` (retries network errors with the same key), `queue`, `watch` (reconnects, resynchronizes
+  from snapshots), `editQueued`, `removeQueued`, `clearQueue`, `stopQueue`, `resumeQueue`, `retryQueued`,
+  `skipQueued`, `applyToken`, `newId`. Network failures of JSON requests are reported as `code: "network"`.
+- `useChat` / `ChatPanel` / `ChatWidget` / embed: server-driven state; queued list with position, edit and remove;
+  pause banner with Resume; Retry and Skip; connection and notice lines; New chat cancels the old conversation's
+  waiting messages on the server and says so if it could not. Late events of a previous conversation or account
+  are ignored. English and Korean text.
+- Reconnect checks with the server (`/me`) that the caller is accepted again; it sends nothing.
+
+#### Review and docs
+- `review.html#queue`: 12 automated scenarios and manual steps; project `review-queue` (fictional users).
+- `examples/headless-queue.mjs`; PROTOCOL, ARCHITECTURE, SECURITY, MIGRATION (2.1 → 2.2), INTEGRATION updated.
+
 ## [2.1.0] — 2026-12-08
 
 ### Verified identity and permission-aware knowledge

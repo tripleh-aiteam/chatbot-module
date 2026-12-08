@@ -1,5 +1,5 @@
 /**
- * Local security review page (development only). Five sections: #auth, #isolation, #documents, #revocation, #adapter.
+ * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue.
  *
  * Every check calls the REAL chatbot API. Identities are FICTIONAL users whose tokens are signed by the local
  * development identity provider (scripts/dev-idp.mjs, keys from `npm run auth:dev-setup`). Choosing a user here does
@@ -408,7 +408,298 @@ const ADAPTER: Check[] = [
   },
 ];
 
-const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string } }[] = [
+// ------------------------------------------------------------------------------------------------- message queue (2.2)
+const QP = "review-queue";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A client for the queue project. A fixed token (for the expiry check) is used as-is and never refreshed. */
+function qc(user: User = "alice", fixedToken?: string): ChatClient {
+  return new ChatClient({ baseUrl: API, projectId: QP, getToken: () => fixedToken ?? token(user) });
+}
+async function until<T>(fn: () => Promise<T | false | undefined | null>, what: string, ms = 20_000): Promise<T> {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await sleep(150);
+  }
+}
+const settled = (c: ChatClient, cid: string) =>
+  until(async () => {
+    const s = await c.queue(cid);
+    return s.state === "idle" && !s.active && !s.pending.length && s;
+  }, "the queue to finish");
+const turns = async (c: ChatClient, cid: string) => (await c.messages(cid)).map((m) => `${m.role}:${m.status}:${m.role === "user" ? m.content : ""}`);
+async function fresh(c: ChatClient) {
+  return (await c.createConversation(`Queue review ${RUN}`)).id;
+}
+const codeOf = async (p: Promise<unknown>) => {
+  try {
+    await p;
+    return "ok";
+  } catch (e) {
+    return e instanceof ChatbotError ? `${e.status} ${e.code}` : `error ${(e as Error).message}`;
+  }
+};
+
+const QUEUE: Check[] = [
+  {
+    id: "q-sequential",
+    title: "Sequential: three messages submitted at once",
+    expect: "answered one at a time, in submission order; each answer starts only after the previous one finished",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      const log: string[] = [];
+      const w = c.watch(cid, { onEvent: (e) => (e.event === "run.started" || e.event === "run.finished") && log.push(`${e.event}:${e.data.itemId}`) });
+      try {
+        const items = [];
+        for (const m of ["[slow] first", "second", "third"]) items.push((await c.submit(cid, { message: m })).item.id);
+        await settled(c, cid);
+        await sleep(300);
+        const expected = items.flatMap((id) => [`run.started:${id}`, `run.finished:${id}`]);
+        const t = await turns(c, cid);
+        const order = t.filter((x) => x.startsWith("user")).map((x) => x.split(":").slice(2).join(":"));
+        const allComplete = t.every((x) => x.includes(":complete:"));
+        return ok(JSON.stringify(log) === JSON.stringify(expected) && JSON.stringify(order) === JSON.stringify(["[slow] first", "second", "third"]) && allComplete && t.length === 6, `events in order=${JSON.stringify(log) === JSON.stringify(expected)}; user order=${order.join(" → ")}; all complete=${allComplete}; messages=${t.length}`);
+      } finally {
+        w.close();
+      }
+    },
+  },
+  {
+    id: "q-stop-resume",
+    title: "Stop, then Resume",
+    expect: "partial answer kept as cancelled; the next message does NOT start until Resume; after Resume it is answered",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[slow] a long answer to stop" });
+      await c.submit(cid, { message: "waits for Resume" });
+      await until(async () => ((await c.queue(cid)).active?.text.length ?? 0) > 0 && true, "partial text");
+      const stopped = await c.stopQueue(cid);
+      await sleep(1500);
+      const after = await c.queue(cid);
+      const held = after.state === "paused" && after.pauseReason === "stopped" && !after.active && after.pending.length === 1;
+      const partial = (await c.messages(cid)).find((m) => m.role === "assistant");
+      await c.resumeQueue(cid);
+      await settled(c, cid);
+      const t = await turns(c, cid);
+      return ok(
+        held && partial?.status === "cancelled" && !!partial.content && t.join() === ["user:complete:[slow] a long answer to stop", "assistant:cancelled:", "user:complete:waits for Resume", "assistant:complete:"].join(),
+        `after Stop: state=${after.state}/${after.pauseReason ?? ""} (Stop returned ${stopped.state}), waiting=${after.pending.length}, active=${!!after.active}; partial=${partial?.status} "${partial?.content.slice(0, 30)}…"; final=${t.join(" | ")}`,
+      );
+    },
+  },
+  {
+    id: "q-failure-retry",
+    title: "Failure, then Retry ([fail-once])",
+    expect: "pauses with reason failed, nothing is retried automatically; Retry answers it; then the waiting message is answered",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: `[fail-once] flaky ${RUN}` });
+      await c.submit(cid, { message: "after the failure" });
+      const p = await until(async () => {
+        const s = await c.queue(cid);
+        return s.state === "paused" && s;
+      }, "the failure pause");
+      await sleep(800);
+      const still = await c.queue(cid);
+      const a = still.attention[0];
+      const noAuto = still.state === "paused" && a?.attempts === 1 && still.pending.length === 1;
+      await c.retryQueued(cid, a.id, a.version);
+      await settled(c, cid);
+      const t = await turns(c, cid);
+      const answered = t.filter((x) => x === "assistant:complete:").length === 2;
+      return ok(p.pauseReason === "failed" && a?.error?.code === "injected_failure" && noAuto && answered, `paused=${p.pauseReason}; error=${a?.error?.code}; no automatic retry=${noAuto}; final=${t.join(" | ")}`);
+    },
+  },
+  {
+    id: "q-failure-skip",
+    title: "Failure, then Skip ([fail])",
+    expect: "Skip leaves the failed answer failed and continues with the next message",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[fail] always fails" });
+      await c.submit(cid, { message: "answered after Skip" });
+      const p = await until(async () => {
+        const s = await c.queue(cid);
+        return s.attention.length > 0 && s;
+      }, "the failure");
+      await c.skipQueued(cid, p.attention[0].id, p.attention[0].version);
+      await settled(c, cid);
+      const t = await turns(c, cid);
+      return ok(t.includes("assistant:error:") && t[t.length - 1] === "assistant:complete:" && t.includes("user:complete:answered after Skip"), t.join(" | "));
+    },
+  },
+  {
+    id: "q-edit-remove",
+    title: "Edit and remove waiting messages",
+    expect: "edit applies; a stale version is refused (409 stale_version); the running message cannot be edited (409 not_pending); a removed message is never answered",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[slow] busy" });
+      const e1 = (await c.submit(cid, { message: "edit me" })).item;
+      const r1 = (await c.submit(cid, { message: "remove me" })).item;
+      const s = await until(async () => {
+        const x = await c.queue(cid);
+        return x.active && x;
+      }, "the first answer to start");
+      const edited = await c.editQueued(cid, e1.id, "edited ✓", e1.version);
+      const stale = await codeOf(c.editQueued(cid, e1.id, "stale", e1.version));
+      const running = await codeOf(c.editQueued(cid, s.active!.item.id, "too late", s.active!.item.version));
+      await c.removeQueued(cid, r1.id, r1.version);
+      await settled(c, cid);
+      const users = (await c.messages(cid)).filter((m) => m.role === "user").map((m) => m.content);
+      return ok(
+        edited.content === "edited ✓" && stale === "409 stale_version" && running === "409 not_pending" && users.join("|") === "[slow] busy|edited ✓",
+        `edit=${edited.content}; stale=${stale}; running=${running}; answered=${users.join(" → ")}`,
+      );
+    },
+  },
+  {
+    id: "q-idempotent",
+    title: "Duplicate submission (same key) and key reuse",
+    expect: "the same key returns the original (200, created=false, same id); the same key with other text is 409 idempotency_conflict",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      const key = `review-${RUN}-${Date.now()}`;
+      const [a, b] = await Promise.all([c.submit(cid, { clientSubmissionId: key, message: "once" }), c.submit(cid, { clientSubmissionId: key, message: "once" })]);
+      const conflict = await codeOf(c.submit(cid, { clientSubmissionId: key, message: "different" }));
+      await settled(c, cid);
+      const users = (await c.messages(cid)).filter((m) => m.role === "user").length;
+      return ok(a.item.id === b.item.id && a.created !== b.created && conflict === "409 idempotency_conflict" && users === 1, `same id=${a.item.id === b.item.id}; created=${a.created}/${b.created}; reuse=${conflict}; user messages=${users}`);
+    },
+  },
+  {
+    id: "q-refresh",
+    title: "Refresh: a new client (like a reloaded page) continues from the server",
+    expect: "the new client sees the running answer and the waiting message; nothing is generated twice",
+    run: async () => {
+      const tab = qc();
+      const cid = await fresh(tab);
+      await tab.submit(cid, { message: "[slow] survives a reload" });
+      await tab.submit(cid, { message: "still waiting after the reload" });
+      const reloaded = qc(); // the old tab is gone; nothing was stopped
+      const s = await until(async () => {
+        const x = await reloaded.queue(cid);
+        return x.active && x;
+      }, "the answer to be running");
+      await settled(reloaded, cid);
+      const t = await turns(reloaded, cid);
+      return ok(!!s.active && s.pending.length === 1 && t.length === 4 && t.every((x) => x.includes(":complete:")), `reload saw active=${!!s.active} waiting=${s.pending.length}; final=${t.join(" | ")}`);
+    },
+  },
+  {
+    id: "q-two-tabs",
+    title: "Two tabs submit to the same conversation at the same time",
+    expect: "one order for both tabs; each message answered exactly once; never two answers at once",
+    run: async () => {
+      const t1 = qc();
+      const t2 = qc();
+      const cid = await fresh(t1);
+      let active = 0;
+      let maxActive = 0;
+      const w = t2.watch(cid, {
+        onEvent: (e) => {
+          if (e.event === "run.started") maxActive = Math.max(maxActive, ++active);
+          if (e.event === "run.finished") active--;
+        },
+      });
+      try {
+        await sleep(300);
+        await Promise.all([t1.submit(cid, { message: "tab 1: a" }), t2.submit(cid, { message: "tab 2: a" }), t1.submit(cid, { message: "tab 1: b" }), t2.submit(cid, { message: "tab 2: b" })]);
+        await settled(t1, cid);
+        const t = await turns(t2, cid);
+        const users = t.filter((x) => x.startsWith("user")).length;
+        const answers = t.filter((x) => x === "assistant:complete:").length;
+        return ok(users === 4 && answers === 4 && maxActive === 1, `user messages=${users}; answers=${answers}; max answers at once=${maxActive}`);
+      } finally {
+        w.close();
+      }
+    },
+  },
+  {
+    id: "q-new-conversation",
+    title: "New conversation cancels the old one's waiting messages",
+    expect: "what useChat does on New chat: clear(upToPosition) cancels the waiting message; it is never answered in the background",
+    run: async () => {
+      const c = qc();
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[slow] running" });
+      const w = (await c.submit(cid, { message: "should be cancelled" })).item;
+      const { cancelled } = await c.clearQueue(cid, w.position);
+      await settled(c, cid);
+      const users = (await c.messages(cid)).filter((m) => m.role === "user").map((m) => m.content);
+      return ok(cancelled === 1 && users.join("|") === "[slow] running", `cancelled=${cancelled}; answered=${users.join(" → ")}`);
+    },
+  },
+  {
+    id: "q-isolation",
+    title: "Another user cannot see or control Alice's queue",
+    expect: "Bob gets 404 for read, submit, stop, resume and clear on Alice's conversation",
+    run: async () => {
+      const alice = qc();
+      const cid = await fresh(alice);
+      const bob = qc("bob");
+      const codes = [
+        await codeOf(bob.queue(cid)),
+        await codeOf(bob.submit(cid, { message: "intrude" })),
+        await codeOf(bob.stopQueue(cid)),
+        await codeOf(bob.resumeQueue(cid)),
+        await codeOf(bob.clearQueue(cid)),
+      ];
+      return ok(codes.every((x) => x.startsWith("404")), codes.join(", "));
+    },
+  },
+  {
+    id: "q-permission-change",
+    title: "Permission change while a message waits",
+    expect: "evidence is checked when the message STARTS: Bob unshares the document before Alice's waiting question runs, so it is not cited",
+    run: async () => {
+      const word = `wombat${RUN}`;
+      const bob = qc("bob");
+      const doc = await bob.addDocument({ title: `Queue share ${RUN}`, text: `The ${word} code is 42 (fictional).`, visibility: "restricted", users: ["alice"] });
+      const alice = qc();
+      const visible = (await alice.search(`${word} code`)).length;
+      const cid = await fresh(alice);
+      await alice.submit(cid, { message: "[slow] something first" });
+      await alice.submit(cid, { message: `What is the ${word} code?` });
+      await bob.setDocumentAccess(doc.id, { visibility: "private" }); // while the question waits
+      await settled(alice, cid);
+      const last = (await alice.messages(cid)).filter((m) => m.role === "assistant").pop();
+      const cited = (last?.citations ?? []).some((x) => x.documentId === doc.id);
+      return ok(visible > 0 && !cited && last?.status === "complete", `visible before=${visible > 0}; cited after unshare=${cited}; answer=${last?.status}`);
+    },
+  },
+  {
+    id: "q-auth-expiry",
+    title: "Sign-in expires while messages wait (takes about 30 seconds)",
+    expect: "a 20-second token submits [hold] + one more; the next message pauses with auth_required; Resume with the expired token is 401; a fresh sign-in + Resume continues",
+    run: async () => {
+      const short = await token("alice", "short");
+      const c = qc("alice", short);
+      const cid = await fresh(c);
+      await c.submit(cid, { message: "[hold] started while signed in" });
+      await c.submit(cid, { message: "must not start after the sign-in expired" });
+      await sleep(29_000); // no requests meanwhile: any request with a valid token would extend the sign-in window
+      const resumeExpired = await codeOf(c.resumeQueue(cid));
+      const signedIn = qc();
+      const s = await signedIn.queue(cid);
+      const paused = s.state === "paused" && s.pauseReason === "auth_required" && s.pending.length === 1;
+      await signedIn.resumeQueue(cid);
+      await settled(signedIn, cid);
+      const t = await turns(signedIn, cid);
+      return ok(paused && resumeExpired.startsWith("401") && t.filter((x) => x === "assistant:complete:").length === 2, `paused=${s.state}/${s.pauseReason ?? ""} waiting=${s.pending.length}; Resume with expired token=${resumeExpired}; final=${t.join(" | ")}`);
+    },
+  },
+];
+
+const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
     title: "1. Authentication",
@@ -420,6 +711,19 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
   { id: "documents", title: "3. Document permissions", intro: "Private by default; restricted to users/groups; project-wide only for admins; no overwrite by reusing a source id.", checks: DOCS },
   { id: "revocation", title: "4. Revocation and history", intro: "After access ends, earlier answers that used the source are no longer sent to the model; what was shown stays, with the citation marked unavailable.", checks: REVOCATION },
   { id: "adapter", title: "5. Upstream adapter (FAKE upstream)", intro: "Search is delegated to a FAKE stand-in for a project's own search. It verifies a signed assertion and enforces its own permissions.", checks: ADAPTER, chat: { project: "review-adapter" } },
+  {
+    id: "queue",
+    title: "6. Message queue",
+    intro: (
+      <>
+        The server owns the queue: order, Stop, failures and recovery are decided by the API and stored with the conversation (PostgreSQL when the API runs with it; memory mode says
+        &ldquo;not saved&rdquo;). Project <code>review-queue</code> uses the mock model with <strong>development-only fault injection</strong>: put <code>[slow]</code>, <code>[fail]</code>,{" "}
+        <code>[fail-once]</code> or <code>[hold]</code> (25 s pause) in a message. Manual steps are listed under the chat.
+      </>
+    ),
+    checks: QUEUE,
+    chat: { project: QP, persist: true },
+  },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------- UI
@@ -481,13 +785,13 @@ function SectionView({ s }: { s: (typeof SECTIONS)[number] }) {
           })}
         </tbody>
       </table>
-      {s.chat && <TryIt project={s.chat.project} section={s.id} />}
+      {s.chat && <TryIt project={s.chat.project} section={s.id} persist={s.chat.persist} />}
     </section>
   );
 }
 
 /** Manual testing: sign in as a fictional user (token from the dev IdP) and chat. */
-function TryIt({ project, section }: { project: string; section: string }) {
+function TryIt({ project, section, persist = false }: { project: string; section: string; persist?: boolean }) {
   const [user, setUser] = useState<User>("alice");
   const [variant, setVariant] = useState<"valid" | "short">("valid");
   const [key, setKey] = useState(0);
@@ -517,10 +821,49 @@ function TryIt({ project, section }: { project: string; section: string }) {
         baseUrl={API}
         projectId={project}
         getToken={() => token(user, variant)}
-        persistConversation={false}
+        userId={persist ? user : undefined}
+        persistConversation={persist}
         style={{ height: 420 }}
       />
+      {persist && <QueueSteps />}
     </details>
+  );
+}
+
+/** Manual steps for the queue section (the chat above keeps its conversation per fictional user in this browser). */
+function QueueSteps() {
+  return (
+    <ol data-testid="queue-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        <strong>Sequential:</strong> send <code>[slow] one</code>, then immediately <code>two</code> and <code>three</code>. They appear under &ldquo;Queued&rdquo; with their
+        position and are answered one at a time, in order.
+      </li>
+      <li>
+        <strong>Stop / Resume:</strong> send <code>[slow] long</code> and <code>next</code>, press Stop. The partial answer stays (&ldquo;Stopped&rdquo;), the banner says
+        Paused, and <code>next</code> waits. Press Resume.
+      </li>
+      <li>
+        <strong>Failure / recovery:</strong> send <code>[fail-once] hi</code> and <code>after</code>. The banner offers Retry and Skip; nothing happens until you choose.
+      </li>
+      <li>
+        <strong>Edit / remove:</strong> while <code>[slow] busy</code> is answered, queue two messages; use ✎ to edit one and × to remove the other.
+      </li>
+      <li>
+        <strong>Refresh:</strong> queue messages behind <code>[slow] x</code> and reload the page (open this section again). The answer and the waiting messages are
+        still there and continue; nothing is answered twice.
+      </li>
+      <li>
+        <strong>Two tabs:</strong> open this page in a second tab with the same user. Messages from either tab join one queue; both tabs show the same state.
+      </li>
+      <li>
+        <strong>Sign-in expiry:</strong> choose &ldquo;20 seconds&rdquo;, send <code>[hold] wait</code> and <code>next</code>, wait 30 s without touching the page. The next message
+        does not start: &ldquo;Your sign-in expired&rdquo;. Press Reconnect, then Resume.
+      </li>
+      <li>
+        <strong>Permission change:</strong> run the &ldquo;Permission change while a message waits&rdquo; check above; evidence is checked when a message starts, not when it was
+        queued.
+      </li>
+    </ol>
   );
 }
 
@@ -534,7 +877,7 @@ function Review() {
   }, []);
   return (
     <main style={{ maxWidth: 1100, margin: "0 auto", padding: 20, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", color: "#1A1D23" }}>
-      <h1 style={{ marginBottom: 4 }}>2.1 security review</h1>
+      <h1 style={{ marginBottom: 4 }}>2.2 security and queue review</h1>
       <p style={{ marginTop: 0 }}>
         <strong>Local development page.</strong> Users are fictional. Sign-in tokens are real JWTs signed by the local development identity provider and verified by the
         real API. Upstream search in section 5 is a <strong>FAKE</strong> service.

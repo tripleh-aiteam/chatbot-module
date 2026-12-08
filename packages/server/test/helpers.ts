@@ -43,7 +43,13 @@ export async function seedShared(storage: Storage, p: ProjectConfig, doc: Docume
 }
 
 export async function testApp(
-  opts: { projects?: ProjectConfig[]; storage?: Storage; providerFor?: (p: ProjectConfig) => ChatProvider; policy?: Partial<Pick<AppDeps["config"], "environment" | "allowDemoAuth">> } = {},
+  opts: {
+    projects?: ProjectConfig[];
+    storage?: Storage;
+    providerFor?: (p: ProjectConfig) => ChatProvider;
+    policy?: Partial<Pick<AppDeps["config"], "environment" | "allowDemoAuth">>;
+    queue?: AppDeps["queue"];
+  } = {},
 ) {
   const storage = opts.storage ?? createMemoryStorage();
   const dir = mkdtempSync(path.join(tmpdir(), "chatbot-att-"));
@@ -54,6 +60,7 @@ export async function testApp(
     attachments: new LocalDiskAttachmentStorage(dir),
     providerFor: opts.providerFor,
     logger: false,
+    queue: { tickMs: 50, ...opts.queue },
   });
   return { app, storage, dir };
 }
