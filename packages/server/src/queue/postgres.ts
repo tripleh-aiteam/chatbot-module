@@ -464,7 +464,7 @@ export class PostgresQueueStore implements QueueStore {
       const err = o.state === "failed" || o.state === "interrupted" ? o.error : null;
       await c.query("UPDATE queue_runs SET state = $2, outcome = $3, finished_at = clock_timestamp() WHERE id = $1", [runId, o.state, err?.code ?? null]);
       if (run.answer_message_id) {
-        await c.query("UPDATE messages SET content = $2, citations = $3, status = $4, provenance = $5, source_refs = $6, actions = $7 WHERE id = $1", [
+        await c.query("UPDATE messages SET content = $2, citations = $3, status = $4, provenance = $5, source_refs = $6, actions = $7, answered_by = $8 WHERE id = $1", [
           run.answer_message_id,
           o.text,
           o.citations.length ? JSON.stringify(o.citations) : null,
@@ -472,6 +472,7 @@ export class PostgresQueueStore implements QueueStore {
           o.provenance,
           o.sourceRefs,
           o.state === "completed" && o.actions?.length ? JSON.stringify(o.actions) : null,
+          o.answeredBy ? JSON.stringify(o.answeredBy) : null,
         ]);
       }
       await c.query(

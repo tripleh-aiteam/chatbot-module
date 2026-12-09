@@ -18,8 +18,9 @@ export class MockProvider implements ChatProvider {
   ) {}
 
   async *stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk> {
-    const reply = mockReply(input);
     const q = input.query;
+    // [badcite]: the answer cites a source number that was not given, so the citation check can be seen (2.5)
+    const reply = mockReply(input) + (this.faults && q.includes("[badcite]") ? `\nThis sentence cites a source that was not given [${input.citations.length + 7}].` : "");
     const slow = this.faults && q.includes("[slow]");
     // [hold]: after the first piece, wait 25 s (longer than the review page's 20-second token) so auth expiry can be seen
     const hold = this.faults && q.includes("[hold]");
@@ -42,6 +43,7 @@ export class MockProvider implements ChatProvider {
       }
     }
     for (const action of mockActions(input)) yield { type: "action", action };
+    for (const call of mockToolCalls(input)) yield call;
     yield { type: "usage", inputTokens: countWords(input.messages.map((m) => m.content).join(" ")), outputTokens: countWords(reply) };
     yield { type: "finish", reason: "stop" };
   }
@@ -60,6 +62,7 @@ export function mockReply(input: ProviderInput): string {
   } else {
     lines.push(ko ? `${name} 도우미의 모의 응답입니다. 질문: "${q}"` : `Mock reply from the ${name} assistant. You asked: "${q}"`);
   }
+  if (/\bmarkdown\b|마크다운/i.test(q)) lines.push(MARKDOWN_SAMPLE);
   if (/\blong\b|길게/i.test(q)) {
     // a predictable long answer, useful for trying Stop and scrolling
     for (let i = 1; i <= 8; i++) lines.push(ko ? `${i}. 긴 답변을 시험하기 위한 고정된 문장입니다.` : `${i}. This is a fixed sentence that makes the answer long enough to try Stop and scrolling.`);
@@ -78,6 +81,34 @@ export function mockReply(input: ProviderInput): string {
   return lines.join("\n");
 }
 
+/**
+ * Fixed Markdown answer (ask for "markdown"): headings, emphasis, a table, a code block, a safe link, and content that
+ * must stay inert (raw HTML, a javascript: link, an external image). Lets reviewers see the safe renderer at work.
+ */
+export const MARKDOWN_SAMPLE = [
+  "## Formatting sample",
+  "",
+  "**Bold**, *italic*, ~~strikethrough~~ and `inline code`. 한국어 **굵게**.",
+  "",
+  "| Item | Qty | Price |",
+  "|:-----|----:|:-----:|",
+  "| Kettle | 2 | 39.00 |",
+  "| Filter | 10 | 4.50 |",
+  "",
+  "```ts",
+  "const total = 2 * 39 + 10 * 4.5;",
+  "console.log(total);",
+  "```",
+  "",
+  "1. First step",
+  "2. Second step",
+  "   - a nested note",
+  "",
+  "> A quoted line.",
+  "",
+  "A safe link: [example.com](https://example.com). Inert: <script>alert('x')</script> [bad link](javascript:alert(1)) ![external image](https://images.example.com/chart.png)",
+].join("\n");
+
 function mockActions(input: ProviderInput): unknown[] {
   const out: unknown[] = [];
   const open = /\bopen\s+(\/[\w\-/]*)/i.exec(input.query);
@@ -87,6 +118,29 @@ function mockActions(input: ProviderInput): unknown[] {
   if (run) out.push({ type: "ui_command", command: run[1].toLowerCase(), label: `Run ${run[1].toLowerCase()}` });
   if (/\bhelp\b|도움/i.test(input.query) && input.project.suggestions?.length) {
     out.push({ type: "suggest_replies", replies: input.project.suggestions.slice(0, 3) });
+  }
+  return out;
+}
+
+/**
+ * Tool calls, like a model with tool calling would make (2.8), when the server offered tools:
+ *   "go to page ID"            -> open_page { page: ID }   (only an id the server offered)
+ *   "use tool NAME {json}"     -> NAME with those arguments (the server still checks name, roles and parameters)
+ */
+function mockToolCalls(input: ProviderInput): ProviderChunk[] {
+  if (!input.tools?.length) return [];
+  const out: ProviderChunk[] = [];
+  const page = /\bgo to page ([a-z0-9][a-z0-9_-]{0,63})\b/i.exec(input.query);
+  if (page && input.tools.some((t) => t.name === "open_page")) out.push({ type: "tool_call", name: "open_page", arguments: { page: page[1].toLowerCase() } });
+  const tool = /\buse tool ([a-z][a-z0-9_]{0,63})\b\s*(\{[^}]*\})?/i.exec(input.query);
+  if (tool) {
+    let args: unknown = {};
+    try {
+      args = tool[2] ? JSON.parse(tool[2]) : {};
+    } catch {
+      args = { unparsed: tool[2] };
+    }
+    out.push({ type: "tool_call", name: tool[1].toLowerCase(), arguments: args });
   }
   return out;
 }

@@ -31,6 +31,12 @@
  *   POST   …/conversations/:cid/queue/items/:itemId/retry | skip -> QueueSnapshot
  *   GET    …/conversations/:cid/events                     -> text/event-stream of ConversationEvent
  *
+ * Conversations (2.4):
+ *   GET    /v1/projects/:projectId/conversations?q=text&limit=n -> { conversations: Conversation[] } (title or text match)
+ *   GET    …/conversations/:cid                       -> Conversation (title, branch origin)
+ *   PATCH  …/conversations/:cid                       -> Conversation (rename: { title })
+ *   POST   …/conversations/:cid/branch                -> ConversationBranchResponse (edit or regenerate as a new branch)
+ *
  * Conversation data lifecycle (2.3; see docs/DATA_LIFECYCLE.md):
  *   GET    …/conversations/:cid/export?format=json|markdown -> a download (ConversationExport as JSON, or Markdown)
  *   DELETE …/conversations/:cid                             -> ConversationDeleteResponse (owner only; 404 otherwise)
@@ -100,9 +106,44 @@ export interface ProjectInfo {
     rag: boolean;
     attachments: boolean;
     persistence: PersistenceInfo;
+    /** Voice input and read-aloud (2.9). Absent when the project offers no voice. */
+    voice?: VoiceInfo;
   };
   provider: { kind: string; model?: string };
   auth: AuthInfo;
+}
+
+/** What a project offers for voice (2.9). No URLs, keys or model names. */
+export interface VoiceInfo {
+  /** Absent: no transcription (no microphone button). */
+  transcription?: {
+    /** "mock" (deterministic, no audio analysed) or "whisper-http" (a Whisper-compatible service). */
+    service: "mock" | "whisper-http";
+    /** Where recordings are sent: "local" (infrastructure the operator controls) or "remote". */
+    location: "local" | "remote";
+    maxSeconds: number;
+    maxBytes: number;
+    /** Containers and codecs the server accepts. */
+    formats: string[];
+    /** Development review only: `?fault=` simulates failures. */
+    simulatedFaults?: true;
+  };
+  /** "browser": read-aloud with the browser's own voices. localVoicesOnly: only voices the browser marks local. */
+  speech: { mode: "browser" | "off"; localVoicesOnly: boolean };
+}
+
+/** POST /v1/projects/:id/transcriptions (2.9): text for the user to review. It is never sent as a message by itself. */
+export interface TranscriptionResult {
+  text: string;
+  /** The language the service reported or was asked for. */
+  language?: string;
+  /** Measured from the container when possible. */
+  durationMs?: number;
+  /** False when the container does not allow measuring the duration (the byte limit still applied). */
+  durationVerified: boolean;
+  container: "webm" | "ogg" | "mp4" | "wav";
+  codec: string;
+  service: { kind: "mock" | "whisper-http"; location: "local" | "remote" };
 }
 
 export interface PersistenceInfo {
@@ -127,6 +168,46 @@ export interface Conversation {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** Set when this conversation was branched from another one (2.4). The original is never changed. */
+  branchedFrom?: ConversationBranchOrigin;
+}
+
+/**
+ * Where a branch came from. `edit`: the user changed an earlier message; `regenerate`: the user asked for a new answer
+ * to an earlier message. The branch holds copies of every message BEFORE `messageId`; the original conversation keeps
+ * all of its messages. `conversationId` may point to a conversation that was deleted later.
+ */
+export interface ConversationBranchOrigin {
+  conversationId: string;
+  messageId: string;
+  kind: "edit" | "regenerate";
+}
+
+/** Longest conversation title (characters). */
+export const MAX_TITLE_LENGTH = 120;
+
+/**
+ * POST …/conversations/:cid/branch. `fromMessageId` must be one of the conversation's own user messages. When the
+ * original conversation still has waiting messages, `sourcePending` is required: "keep" (they keep running in the
+ * original) or "cancel" (they are cancelled there). Without it the server answers 409 `source_has_pending`.
+ */
+export interface ConversationBranchRequest {
+  fromMessageId: string;
+  kind: "edit" | "regenerate";
+  sourcePending?: "keep" | "cancel";
+  title?: string;
+  /** Idempotency key: a repeated request returns the branch the first one created. */
+  clientRequestId?: string;
+}
+
+export interface ConversationBranchResponse {
+  conversation: Conversation;
+  /** Messages copied into the branch (all messages before fromMessageId). */
+  copiedMessages: number;
+  /** Waiting messages cancelled in the original (sourcePending "cancel"). */
+  cancelledInSource: number;
+  /** The message being edited or answered again, so a client can prefill or resend it. */
+  source: { content: string; attachments: AttachmentRef[] };
 }
 
 export type Role = "user" | "assistant" | "system";
@@ -146,6 +227,21 @@ export interface Message {
   status?: "complete" | "streaming" | "cancelled" | "interrupted" | "error";
   /** Actions offered with a completed answer (already sanitized; hosts still only run them on click). 2.2+. */
   actions?: ChatAction[];
+  /** Which configured model wrote this answer (2.7). `fallback`: not the project's first choice. */
+  answeredBy?: AnsweredBy;
+}
+
+export interface AnsweredBy {
+  provider: string;
+  model?: string;
+  fallback: boolean;
+}
+
+/** GET /v1/projects/:id/me/usage (2.7): the caller's token use today (UTC) and the budgets that apply. */
+export interface UsageReport {
+  day: string;
+  user: { requests: number; inputTokens: number; outputTokens: number; /** Seconds of audio transcribed today (2.9). */ audioSeconds?: number };
+  budget: { dailyTokensPerUser?: number; remainingForUser?: number };
 }
 
 export interface Citation {
@@ -160,6 +256,15 @@ export interface Citation {
   documentId?: string;
   /** False when the caller can no longer open this source; its snippet is then removed. */
   available?: boolean;
+  /** Where in the source the passage is (2.5): page (1-based) and/or section heading. */
+  location?: CitationLocation;
+  /** The date from which the source's content applies, when the source states one (2.5, YYYY-MM-DD). */
+  effectiveAt?: string;
+}
+
+export interface CitationLocation {
+  page?: number;
+  section?: string;
 }
 
 export interface AttachmentRef {
@@ -169,6 +274,46 @@ export interface AttachmentRef {
   sizeBytes: number;
   /** True when the server extracted text from the file and can use it as context. */
   textExtracted?: boolean;
+  /** How the file was read (2.6). Absent for files uploaded before 2.6. */
+  reading?: AttachmentReading;
+}
+
+/**
+ * Why a file was not (fully) read (2.6):
+ * - no_text: the file has no text layer (for example a scanned PDF) or is empty;
+ * - ocr_not_configured: an image, and the project has no OCR service;
+ * - unsupported_type: a type the server stores but does not read;
+ * - unsupported_format: a variant the reader does not handle (for example ZIP64);
+ * - encrypted: password-protected; corrupt: damaged or not what it claims;
+ * - too_large: past a size or memory limit; timeout: reading took too long; ocr_failed: the OCR service failed.
+ */
+export type ReadingReason =
+  | "no_text"
+  | "ocr_not_configured"
+  | "unsupported_type"
+  | "unsupported_format"
+  | "encrypted"
+  | "corrupt"
+  | "too_large"
+  | "timeout"
+  | "ocr_failed";
+
+export interface AttachmentReading {
+  /** read: text is available (maybe truncated). not_read: nothing to read or no reader. failed: the file could not be read. */
+  status: "read" | "not_read" | "failed";
+  reason?: ReadingReason;
+  /** text, pdf, docx, xlsx, pptx, image or other. */
+  format?: string;
+  /** Pages (PDF) or slides (PPTX) in the file. */
+  pages?: number;
+  /** Pages read when fewer than `pages` (page limit or character limit). */
+  pagesRead?: number;
+  /** Characters kept for the model. */
+  chars?: number;
+  /** True when only the first part of the file is used. */
+  truncated?: boolean;
+  /** Set when OCR produced the text: where the OCR service runs, as the project config states. */
+  ocr?: "local" | "remote";
 }
 
 /**
@@ -177,8 +322,49 @@ export interface AttachmentRef {
  */
 export type ChatAction =
   | { type: "navigate"; to: string; external?: boolean; label?: string }
-  | { type: "ui_command"; command: string; params?: Record<string, unknown>; label?: string }
+  /**
+   * A host operation. For projects that declare tools (2.8), `run` says where it runs ("client": the host page's
+   * registered command; "server": the chatbot server calls the project's endpoint) and `confirm` asks the user to
+   * confirm the exact parameters first.
+   */
+  | { type: "ui_command"; command: string; params?: Record<string, unknown>; label?: string; run?: "client" | "server"; confirm?: boolean }
   | { type: "suggest_replies"; replies: string[] };
+
+/** GET /v1/projects/:id/app (2.8): the pages and tools of the host application that THIS user may use. */
+export interface AppInfo {
+  menu: { id: string; label: string; path: string; description?: string }[];
+  tools: {
+    name: string;
+    label: string;
+    description: string;
+    run: "client" | "server";
+    confirm: boolean;
+    params: Record<string, { type: "string" | "number" | "integer" | "boolean"; description?: string; required?: boolean; enum?: (string | number)[] }>;
+  }[];
+  /**
+   * Whether the project's models can propose these as buttons (2.8.1): "all", "some" (only some models in the
+   * fallback chain), or "none" (the models only describe pages and tools in text; no buttons are proposed).
+   */
+  toolCalling: "all" | "some" | "none";
+}
+
+/** POST …/messages/:mid/actions/:index/check (2.8): the action as it may be run now, re-checked for this user. */
+export interface ActionCheck {
+  allowed: true;
+  action: ChatAction;
+  /** For server tools: an earlier run of this action (each runs at most once). */
+  run?: ActionRunResult;
+}
+
+/** POST …/messages/:mid/actions/:index/run (2.8): the outcome of a server tool. */
+export interface ActionRunResult {
+  status: "done" | "failed";
+  /** Short text from the project's endpoint (shown as text, never as HTML). */
+  message?: string;
+  error?: { code: string; message: string };
+  /** True when this action had already run: the earlier outcome is returned and nothing ran again. */
+  alreadyRun?: boolean;
+}
 
 export interface ChatRequest {
   /** Omit to start a new conversation; the server returns its id in the `start` event. */
@@ -349,7 +535,16 @@ export interface ExportedMessage {
   citations?: ExportedCitation[];
   attachments?: ExportedAttachment[];
   /** Actions that were offered with the answer: INERT history. Importing or viewing an export never runs them. */
-  recordedActions?: { inert: true; action: ChatAction }[];
+  recordedActions?: {
+    inert: true;
+    action: ChatAction;
+    /**
+     * What happened when a SERVER tool was run (2.8.1), as recorded: "done", "failed", or "unknown" (it started but
+     * its end was not recorded, so it may or may not have happened). Absent when it was never run, and for pages and
+     * client tools (the page handles those; no outcome is recorded).
+     */
+    outcome?: { status: "done" | "failed" | "unknown"; message?: string; error?: { code: string; message: string }; at: string };
+  }[];
   /** Why an answer failed or was interrupted. */
   error?: { code: string; message: string };
 }
@@ -413,7 +608,10 @@ export function sanitizeAction(input: unknown): ChatAction | null {
   }
   if (a.type === "ui_command" && typeof a.command === "string" && SAFE_UI_COMMAND.test(a.command)) {
     const params = a.params && typeof a.params === "object" ? (a.params as Record<string, unknown>) : undefined;
-    return { type: "ui_command", command: a.command, params, label: typeof a.label === "string" ? a.label : undefined };
+    const out: ChatAction = { type: "ui_command", command: a.command, params, label: typeof a.label === "string" ? a.label : undefined };
+    if (a.run === "client" || a.run === "server") out.run = a.run;
+    if (a.confirm === true) out.confirm = true;
+    return out;
   }
   if (a.type === "suggest_replies" && Array.isArray(a.replies)) {
     const replies = a.replies.filter((r): r is string => typeof r === "string").slice(0, 6);
@@ -490,6 +688,8 @@ export class SSEParser {
     this.dataLines = [];
   }
 }
+
+export { checkCitations, citationMarkers, type CitationCheck } from "./citations.js";
 
 /** Serialize one event in the format SSEParser reads. Used by the reference server. */
 export function formatSSE(event: StreamEvent): string {

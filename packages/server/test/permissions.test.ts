@@ -140,13 +140,13 @@ for (const [kind, make] of storeKinds) {
     beforeAll(async () => {
       const st = s!.store;
       // Alice's secret: vector e0, words "zebra quartz"
-      aliceDoc = (await st.upsertDocument(target("alice"), { sourceId: "a1", title: "Alice secret", text: "zebra quartz" }, PRIVATE, ["zebra quartz ALICE-STORE-MARKER"], [unit(0)], "m")).documentId;
+      aliceDoc = (await st.upsertDocument(target("alice"), { sourceId: "a1", title: "Alice secret", text: "zebra quartz" }, PRIVATE, [{ content: "zebra quartz ALICE-STORE-MARKER" }], [unit(0)], "m")).documentId;
       // many more of Alice's private docs ranking above Bob's on the same vector, to prove filtering happens before top-k
-      for (let i = 0; i < 25; i++) await st.upsertDocument(target("alice"), { sourceId: `a-extra-${i}`, title: `Alice extra ${i}`, text: "x" }, PRIVATE, [`alpha bravo ALICE-STORE-MARKER ${i}`], [unit(1)], "m");
-      await st.upsertDocument(target("bob"), { sourceId: "b1", title: "Bob note", text: "alpha bravo" }, PRIVATE, ["alpha bravo bob text"], [[0, 0.6, 0.8, 0, 0, 0, 0, 0]], "m");
+      for (let i = 0; i < 25; i++) await st.upsertDocument(target("alice"), { sourceId: `a-extra-${i}`, title: `Alice extra ${i}`, text: "x" }, PRIVATE, [{ content: `alpha bravo ALICE-STORE-MARKER ${i}` }], [unit(1)], "m");
+      await st.upsertDocument(target("bob"), { sourceId: "b1", title: "Bob note", text: "alpha bravo" }, PRIVATE, [{ content: "alpha bravo bob text" }], [[0, 0.6, 0.8, 0, 0, 0, 0, 0]], "m");
       // same tenant/project, other tenant, unclassified
-      await st.upsertDocument(target("mallory", "globex"), { sourceId: "a1", title: "Globex", text: "zebra" }, { visibility: "project", grantUsers: [], grantGroups: [] }, ["zebra quartz globex"], [unit(0)], "m");
-      const legacy = await st.upsertDocument(target("alice"), { sourceId: "legacy", title: "Legacy", text: "zebra" }, PRIVATE, ["zebra quartz legacy"], [unit(0)], "m");
+      await st.upsertDocument(target("mallory", "globex"), { sourceId: "a1", title: "Globex", text: "zebra" }, { visibility: "project", grantUsers: [], grantGroups: [] }, [{ content: "zebra quartz globex" }], [unit(0)], "m");
+      const legacy = await st.upsertDocument(target("alice"), { sourceId: "legacy", title: "Legacy", text: "zebra" }, PRIVATE, [{ content: "zebra quartz legacy" }], [unit(0)], "m");
       await st.setAccess("acme", projectId, legacy.documentId, { visibility: "unclassified", grantUsers: [], grantGroups: [] });
     });
 

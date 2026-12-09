@@ -29,7 +29,12 @@ Every path is relative to the backend's base URL.
 | `GET /v1/health` | — | `{ status, version, protocol: "2", persistence: { mode, durable }, projects: [ids], auth: { environment, demoProjects } }` |
 | `GET /v1/projects/:id` | — | `ProjectInfo`: name, greeting, suggestions, features (`streaming`, `rag`, `attachments`, `persistence`), provider kind and model, `auth: { mode: "demo" \| "verified" }`. Never prompts, URLs or keys. Needs no credential. |
 | `GET /v1/projects/:id/me` | — | `Identity { subject, tenantId, projectId, roles, groups, method, demo }` as verified by the server |
-| `GET /v1/projects/:id/conversations` | — | `{ conversations: Conversation[] }` for this user |
+| `GET /v1/projects/:id/me/usage` | — | `UsageReport { day, user: { requests, inputTokens, outputTokens }, budget: { dailyTokensPerUser?, remainingForUser? } }`: the caller's own token use today (UTC), 2.7 |
+| `GET /v1/projects/:id/app?lang=en|ko` | — | `AppInfo { menu, tools }`: the pages and tools **this user** may use (2.8, empty when the project declares no `app`). See [ACTIONS.md](ACTIONS.md) |
+| `GET /v1/projects/:id/conversations?q=&limit=` | — | `{ conversations: Conversation[] }` for this user, newest first. `q` (2.4, at most 200 characters) searches titles and message text; `limit` 1–200, default 50 |
+| `GET /v1/projects/:id/conversations/:cid` | — | `Conversation` (2.4, owner only) |
+| `PATCH /v1/projects/:id/conversations/:cid` | `{ title }` | `Conversation` (2.4, owner only); `400 invalid_title` |
+| `POST /v1/projects/:id/conversations/:cid/branch` | `ConversationBranchRequest` | `201`/`200 ConversationBranchResponse` (2.4); see [Conversation branches](#conversation-branches-24) |
 | `POST /v1/projects/:id/conversations` | `{ title?, clientRequestId? }` | `201 Conversation`. With `clientRequestId`, a repeat returns the same conversation (`200`). |
 | `GET /v1/projects/:id/conversations/:cid/messages` | — | `{ messages: Message[] }`, oldest first; `404` if the conversation belongs to someone else |
 | `GET /v1/projects/:id/conversations/:cid/export?format=json\|markdown` | — | The conversation as a download (2.3, owner only); see [Export and deletion](#export-and-deletion-23) |
@@ -37,7 +42,7 @@ Every path is relative to the backend's base URL.
 | `POST /v1/projects/:id/chat` | `ChatRequest` | `ChatResponse { conversationId, message, actions? }`. Goes through the queue; `409 conversation_paused` when the conversation is paused. |
 | `POST /v1/projects/:id/chat/stream` | `ChatRequest` | `text/event-stream` of the events below. Goes through the queue (first event `queued`). Closing it does **not** stop the answer. |
 | *queue endpoints* | | see [Message queue](#message-queue-22) below |
-| `POST /v1/projects/:id/attachments` | multipart, field `file` | `201 AttachmentRef { id, name, contentType, sizeBytes, textExtracted }` |
+| `POST /v1/projects/:id/attachments` | multipart, field `file` | `201 AttachmentRef { id, name, contentType, sizeBytes, textExtracted, reading? }`. `reading` (2.6): `{ status: read\|not_read\|failed, reason?, format?, pages?, pagesRead?, chars?, truncated?, ocr? }` (see FILES.md). `415 type_not_allowed`, `415 type_mismatch` (bytes do not match the type; not stored), `413` over the size limit. |
 | `POST /v1/projects/:id/documents` | `{ sourceId?, title, text, url?, visibility?, users?, groups? }` | `201 DocumentInfo`. Private unless `visibility` says otherwise and the caller may share. The source id is scoped to the caller's namespace. Built-in RAG only; browsers need `allowBrowserIngest`. |
 | `GET /v1/projects/:id/documents` | — | `{ documents: DocumentInfo[] }`: only what the caller may read |
 | `GET /v1/projects/:id/documents/:docId` | — | `DocumentInfo` with `preview`; access is re-checked on every open (404 otherwise) |
@@ -48,7 +53,12 @@ Every path is relative to the backend's base URL.
 `DocumentInfo` fields: `id`, `sourceId`, `title`, `url?`, `visibility` (`private`, `restricted`, `project` or
 `unclassified`), `owned`, `canManage`, `grants?` (owner or manager only), `chunks?`, `updatedAt?` and `preview?`.
 
-`Citation` gains `documentId?` (built-in documents) and `available?`. In `GET …/messages`, `available: false`
+`Citation` gains `documentId?` (built-in documents) and `available?`; 2.5 adds `location?: { page?, section? }` and
+`effectiveAt?` (YYYY-MM-DD). `checkCitations(text, citations)` in the protocol package lists the `[n]` markers of an
+answer as `cited`, `unknown` (no such source) and `unused` ([RAG.md §4](RAG.md#4-citation-check)).
+
+`POST …/documents` accepts `effectiveAt` (2.5, optional, YYYY-MM-DD, else `400 invalid_effective_at`). An answer whose
+message cannot fit the model's context window fails with the error code `input_too_large`. In `GET …/messages`, `available: false`
 with an empty snippet means the caller can no longer read that source. The stored answer text is kept.
 
 `ChatRequest` fields:
@@ -94,7 +104,7 @@ normal JSON error: `{ "error": { "code", "message", "retryable" } }`.
 | Type | Fields | Allowed |
 |---|---|---|
 | `navigate` | `to`, `external?`, `label?` | Internal paths start with `/` (not `//`). External links must use `http` or `https`. |
-| `ui_command` | `command`, `params?`, `label?` | `command` must match `[a-z][a-z0-9_]{0,63}`. Only hosts that registered a handler react to it. |
+| `ui_command` | `command`, `params?`, `label?`, `run?` (`client` | `server`, 2.8), `confirm?` (2.8) | `command` must match `[a-z][a-z0-9_]{0,63}`. Only hosts that registered a handler react to it, except `run: "server"`, which the panel runs through the server. |
 | `suggest_replies` | `replies` (up to 6 strings) | — |
 
 The server and the client both pass every action through `sanitizeAction`. Anything else is dropped, including the
@@ -268,6 +278,105 @@ internals. Exporting does not change what future answers may use as model input.
   deleted.
 - Attachment files are removed shortly after the call by the server's clean-up worker. Attachments that another of the
   owner's conversations still links are kept (`attachmentsKept`). Knowledge documents are never deleted.
+
+## Conversation branches (2.4)
+
+Editing a sent message or asking for a new answer never rewrites history. The server creates a **new** conversation
+with copies of every message before the chosen user message; the client then submits the edited (or the same) text
+there through the normal queue.
+
+**`POST BASE/branch`** body:
+
+```jsonc
+{ "fromMessageId": "…",              // a user message of this conversation
+  "kind": "edit" | "regenerate",
+  "sourcePending": "keep" | "cancel", // required only while the original has waiting messages
+  "title": "…",                       // optional; default: the original's title
+  "clientRequestId": "…" }            // optional; a repeat returns the same branch with 200
+```
+
+Answer (`201` when created, `200` for a repeat):
+
+```jsonc
+{ "conversation": { …, "branchedFrom": { "conversationId", "messageId", "kind" } },
+  "copiedMessages": 4,
+  "cancelledInSource": 0,
+  "source": { "content": "the chosen message's text", "attachments": [ … ] } }
+```
+
+- Copies keep their text, status, time, citations and recorded actions. An answer that was still streaming is copied
+  as `interrupted`. The chosen message and everything after it are not copied.
+- The original is never changed. Its waiting messages never move: with `keep` they keep running there, with `cancel`
+  they are removed. Without a choice the answer is `409 source_has_pending`, and nothing has changed.
+- Errors: `400 invalid_message_id | invalid_kind | invalid_source_pending | invalid_request_id | not_a_user_message`,
+  `404 conversation_not_found | message_not_found` (also for other users and tenants), `409 request_conflict`.
+
+## Models, fallback and budgets (2.7)
+
+Details: [PROVIDERS.md](PROVIDERS.md).
+
+- **`Message.answeredBy`** (assistant messages, 2.7 and later): `{ provider, model?, fallback }`. `fallback: true`
+  means a backup model answered because the main one was not available. Older messages do not have it.
+- **`429 budget_exceeded`** (not retryable): the user's or the project's daily token budget is used up. It resets at
+  midnight UTC.
+  - Queued chat: the turn ends with this error.
+  - `POST …/chat` and the 1.x route: the request is refused.
+  - The model is not called.
+- **New provider error codes** (in `error` events and failed turns, retryable):
+  - `upstream_first_token_timeout` and `upstream_idle_timeout`.
+  - `no_eligible_provider` (not retryable): every configured model was skipped.
+
+## Application actions (2.8)
+
+Details: [ACTIONS.md](ACTIONS.md). `BASE` = `/v1/projects/:id/conversations/:cid/messages/:mid/actions/:index`,
+where `:index` is the action's position in the assistant message's `actions`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST BASE/check?lang=` | — | `ActionCheck { allowed: true, action, run? }`, checked with the caller's roles **now**. `403 action_not_allowed` when no longer allowed |
+| `POST BASE/run` | `{ confirmed?: boolean }` | `ActionRunResult { status: "done" | "failed", message?, error?, alreadyRun? }`. Server tools only (`400 not_a_server_tool`); `409 confirmation_required` when the tool asks first and `confirmed` is not true |
+
+- Only the conversation's owner: anyone else gets `404 conversation_not_found`.
+- `404 message_not_found` or `action_not_found`; `400 invalid_action` when a stored action no longer validates.
+- A run happens at most once per action. A repeated `run` returns the first outcome with `alreadyRun: true`; a run
+  still in progress gives `failed` / `tool_started`.
+- Run error codes: `tool_refused` (the application said 401/403), `tool_failed_<status>`, `tool_outcome_unknown`
+  (timeout: it may have run), `tool_unreachable`.
+
+### Changes in 2.8.1
+
+- `GET …/app` also returns `toolCalling: "all" | "some" | "none"`: whether the project's models can be given tools.
+- Conversation export: each `recordedActions[]` entry may carry `outcome: { status: "done" | "failed" | "unknown",
+  message?, error?, at }`. `unknown` means a run started and never finished. It may or may not have happened.
+
+## Voice (2.9)
+
+Details: [VOICE.md](VOICE.md).
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/projects/:id/transcriptions?language=en\|ko` | the raw recording; `Content-Type: audio/webm\|ogg\|mp4\|wav…`; optional `x-audio-duration-ms` | `TranscriptionResult { text, language?, durationMs?, durationVerified, container, codec, service: { kind, location } }` |
+
+- **The text is for the user to review.** Nothing is stored and no message is sent. Send it as an ordinary message
+  (`submit`) if the user chooses to.
+- `ProjectInfo.features.voice?: VoiceInfo`:
+  - `transcription?`: service, location, maxSeconds, maxBytes, formats, and `simulatedFaults` (development only);
+  - `speech`: mode and `localVoicesOnly`.
+- `UsageReport.user.audioSeconds`.
+- **Errors:**
+  - `404 voice_not_enabled`;
+  - `413 audio_too_large`;
+  - `415 unsupported_audio` (the type is not audio, or does not match the bytes);
+  - `400 malformed_audio`;
+  - `422 audio_too_long` / `audio_too_short`;
+  - `429 transcription_busy` / `rate_limited` / `budget_exceeded`;
+  - `504 transcription_timeout`;
+  - `502 transcription_failed`;
+  - `503 transcription_unavailable`.
+  - None of them is retried by the client.
+- **Client:** `ChatClient.transcribe(bytes, { contentType, language?, durationMs?, signal? })` takes a `Blob`,
+  `ArrayBuffer` or `Uint8Array`. An abort through `signal` cancels it.
+- **CORS:** `x-audio-duration-ms` is an allowed request header.
 
 ## Legacy 1.x routes
 

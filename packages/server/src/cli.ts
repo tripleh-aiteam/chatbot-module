@@ -7,6 +7,7 @@
  *   chatbot-server seed       load the FICTIONAL demo documents (only for the bundled demo project ids)
  *   chatbot-server classify   classify legacy (2.0) documents, see MIGRATION.md
  *   chatbot-server retention | cleanup | deletions …   data lifecycle (docs/DATA_LIFECYCLE.md)
+ *   chatbot-server reindex --project id --tenant id   rebuild built-in knowledge from stored text (docs/RAG.md)
  *   chatbot-server --version | --help
  *
  * Relative paths (.env, CHATBOT_PROJECTS_FILE, "file:" secrets, CHATBOT_ATTACHMENTS_DIR) are resolved from the
@@ -16,12 +17,14 @@ import { SERVER_VERSION } from "./config.js";
 
 const HELP = `chatbot-server ${SERVER_VERSION} — reference backend for @triple-h/chatbot
 
-Usage: chatbot-server [start|migrate|seed|classify|retention|cleanup|deletions] [options]
+Usage: chatbot-server [start|migrate|seed|classify|reindex|retention|cleanup|deletions] [options]
 
   start      Start the API (default). Reads .env from the current directory when present.
   migrate    Apply pending SQL migrations to DATABASE_URL (PostgreSQL with pgvector).
   seed       Load the fictional demo documents for the bundled demo project ids.
   classify   Classify legacy 2.0 documents (see MIGRATION.md).
+  reindex    --project id --tenant id [--json]: rebuild a project's built-in knowledge from the stored text,
+             for example after changing the embedding model (docs/RAG.md).
 
 Data lifecycle (PostgreSQL; see docs/DATA_LIFECYCLE.md):
   retention plan [--project id] [--json]         dry run: what the retention policy would delete now
@@ -55,6 +58,7 @@ if (flags.includes("--version") || flags.includes("-v")) {
     migrate: "./db/migrate.js",
     seed: "./db/seed.js",
     classify: "./db/classify.js",
+    reindex: "./rag/cli.js",
     retention: "./lifecycle/cli.js",
     cleanup: "./lifecycle/cli.js",
     deletions: "./lifecycle/cli.js",

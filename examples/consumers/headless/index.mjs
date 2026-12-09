@@ -137,6 +137,34 @@ check("afterwards its messages are 404", gone instanceof ChatbotError && gone.st
 check("deleting again is safe (alreadyDeleted)", (await client.deleteConversation(cid)).alreadyDeleted);
 watcher2.close();
 
+// 6. Voice (2.9): send recorded bytes for transcription without any browser API; the text only comes back for review
+function silentWav(ms) {
+  const samples = Math.round((16_000 * ms) / 1000);
+  const b = Buffer.alloc(44 + samples * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + samples * 2, 4);
+  b.write("WAVE", 8);
+  b.write("fmt ", 12);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(16_000, 24);
+  b.writeUInt32LE(32_000, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(samples * 2, 40);
+  return b;
+}
+const voice = (await client.project()).features.voice;
+check("the project says voice is offered and by which kind of service", voice?.transcription?.service === "mock" && voice.transcription.location === "local", JSON.stringify(voice?.transcription));
+const before = (await client.listConversations()).length;
+const heard = await client.transcribe(silentWav(1500), { contentType: "audio/wav", language: "en" });
+check("headless transcription returns text with the measured format (MOCK service)", typeof heard.text === "string" && heard.container === "wav" && heard.durationVerified, `${heard.durationMs} ms`);
+check("transcribing sent no message", (await client.listConversations()).length === before);
+const wrong = await errorOf(() => client.transcribe(silentWav(1500), { contentType: "audio/webm" }));
+check("a type that does not match the bytes is refused (415)", wrong instanceof ChatbotError && wrong.status === 415, wrong?.code);
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 process.exitCode = failed.length ? 1 : 0;

@@ -124,10 +124,11 @@ export class MemoryLifecycleStore implements LifecycleStore {
     const messages = this.conversations.messagesSync(cid);
     if (messages.length > maxMessages) return "too_large";
     return {
-      conversation: { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt },
+      conversation: { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, ...(c.branchedFrom ? { branchedFrom: { ...c.branchedFrom } } : {}) },
       messages: messages.map((m) => ({ ...publicMessage(m), provenance: m.provenance, sourceRefs: [...m.sourceRefs] })),
       items: this.queue.itemsSync(cid),
       queue: this.queue.stateSync(cid),
+      actionRuns: this.conversations.actionRunsSync(messages.map((m) => m.id)),
     };
   }
 

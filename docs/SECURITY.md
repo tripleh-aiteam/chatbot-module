@@ -133,8 +133,8 @@ already sent to a screen is recalled.
 
 ## 4. Upstream delegation contract (HTTP RAG and HTTP provider)
 
-When a verified project uses `rag.kind = "http"` or `provider.kind = "http"`, the upstream must learn who is asking
-without receiving the user's own credential.
+When a verified project uses `rag.kind = "http"` or `provider.kind = "http"`, or declares a server tool (2.8,
+[ACTIONS.md](ACTIONS.md)), the upstream must learn who is asking without receiving the user's own credential.
 
 - The browser's token is **never forwarded**.
 - With `identity.mode = "signed-assertion"`, the server signs a short-lived JWT for each call:
@@ -142,8 +142,8 @@ without receiving the user's own credential.
     `PS256`);
   - `aud` = the configured upstream audience, so it is useless at any other service;
   - `iss` = `triple-h-chatbot` (configurable);
-  - claims `sub`, `tenant`, `project`, `roles`, `groups`, `method`, `purpose` (`search`, `access-check` or
-    `chat`), `iat`, `exp` (60 s by default) and `jti`.
+  - claims `sub`, `tenant`, `project`, `roles`, `groups`, `method`, `purpose` (`search`, `access-check`,
+    `chat` or `tool`), `iat`, `exp` (60 s by default) and `jti`.
 - The upstream must:
   1. verify the signature with the server's public key, plus the algorithm, `iss`, `aud` and `exp`;
   2. apply **its own** permissions for that subject **before** ranking;
@@ -152,7 +152,11 @@ without receiving the user's own credential.
   - an upstream refusal (401/403) and an outage both stop the turn with `503 knowledge_unavailable`;
   - the reason is logged, never any document text;
   - there is no fallback to project-wide search or to answering without knowledge.
-- `identity.mode = "none"` must be written explicitly, and only for upstreams that hold no per-user data.
+- `identity.mode = "none"` must be written explicitly, and only for upstreams that hold no per-user data. Server
+  tools always require `signed-assertion`.
+- A server tool's endpoint must apply its own permissions too: the chatbot decides what is **offered**, the
+  application decides what is **allowed**. A refusal (401/403) is shown to the user as `tool_refused`; nothing is
+  retried.
 
 Examples:
 - [examples/fastapi-adapter/main.py](../examples/fastapi-adapter/main.py) is a working FastAPI upstream that
@@ -263,6 +267,50 @@ Full semantics: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md). The security-relevant ru
 - **Not recalled:** text already sent to a model provider, server logs, backups and exported copies (see
   DATA_LIFECYCLE §6). Deletion is not a secure erase of disk blocks or the PostgreSQL WAL.
 
+## 5c. Reading files (2.6)
+
+Details: [FILES.md](FILES.md).
+
+- **Content check:** an upload whose first bytes do not match its claimed type is refused (`415 type_mismatch`) and
+  not stored.
+- **PDF:**
+  - PDF.js runs in a worker thread with eval disabled, a heap limit and a deadline.
+  - At most two PDFs are parsed at once.
+  - A hostile PDF can fail its own upload but cannot block the server thread.
+- **Office files:**
+  - The ZIP reader stops at limits on entries and inflated size, which defeats ZIP bombs.
+  - Encrypted archives are refused.
+  - XML entities and DTDs are never expanded.
+- **Nothing in a file is executed,** and file text is never logged.
+- **OCR:**
+  - It sends images to a URL only when the project configures one.
+  - `location` must say whether images leave the machine or network.
+- **Knowledge from a file** uses only the caller's own attachment, and the result is private unless shared.
+
+## 5d. Voice (2.9)
+
+- **Identity is checked before the recording is read.** The body is parsed only for this route, as bytes.
+- **Content checks:**
+  - the container is recognised from the bytes and must match the declared type (WAV, Ogg, WebM, MP4; audio
+    only);
+  - size, duration, per-user concurrency, rate, project ceiling and daily audio budget are enforced on the server.
+- **Services:**
+  - the address, model and key stay on the server; keys only as `env:` / `file:`;
+  - a remote service needs `allowRemote: true`, and is refused under `providerPolicy.localOnly`;
+  - there is no fallback from a local to a remote service.
+- **No automatic retry.** A cancelled request is aborted; a request the service already received may still be
+  processed there, and this is stated.
+- **Audio** stays in memory for one request; it is not written to disk, the database, logs or backups. **Logs** have
+  no transcript text, only a character count.
+- **Simulated faults** (`voice.transcription.faults`) are refused when `CHATBOT_ENV=production`.
+- **Browser:**
+  - the microphone is asked for only from a click;
+  - one recording at a time;
+  - tracks are stopped on stop, cancel, `pagehide`, unmount and account or conversation switches;
+  - late transcripts are dropped.
+- **Read-aloud** text goes to the browser's speech engine, which may use an online service. Use
+  `localVoicesOnly` or `mode: "off"` for strict local-only deployments.
+
 ## 6. Development keys
 
 `npm run auth:dev-setup` is the only way to create the review pages' keys. Nothing is generated at startup.
@@ -281,7 +329,7 @@ Full semantics: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md). The security-relevant ru
   5–15 minutes.
 - **Attachments:**
   - attachments are per user and have no sharing model;
-  - there is no antivirus scanning or PDF/Office extraction.
+  - there is no antivirus scanning (PDF and Office files are read since 2.6; see section 5c).
 - **Data management:**
   - there is no encryption at rest beyond PostgreSQL and the disk;
   - export and deletion work per conversation; there is no single "all of my data" request and no administrator

@@ -97,3 +97,95 @@ describe.skipIf(!url)(`live local models (Ollama ${chatModel} + ${embedModel})`,
     console.log(`[live] ${chatModel} answers:\n  1. ${answers[0].content.trim().slice(0, 200)}\n  2. ${answers[1].content.trim().slice(0, 200)}`);
   }, 180_000);
 });
+
+describe.skipIf(!url)(`live fallback to a real local model (dead main model, then Ollama ${chatModel})`, () => {
+  it("answers through the fallback, records it on the message, and counts the tokens", async () => {
+    const pid = "live-fallback";
+    const headers = { "x-chatbot-user": `live-${randomUUID().slice(0, 6)}` };
+    const { app } = await testApp({
+      projects: [
+        project({
+          id: pid,
+          // nothing listens on port 1: a real connection failure, not a simulated one
+          provider: { kind: "openai-compatible", baseUrl: "http://127.0.0.1:1/v1", model: "nothing-listens-here", location: "local" },
+          // 64 tokens suits a non-thinking model (the default gemma3:4b). A thinking model such as qwen3.5 can spend
+          // all of them thinking and return no visible text (docs/PROVIDERS.md §2): this test then fails on purpose.
+          fallbacks: [{ kind: "ollama", baseUrl: url, model: chatModel, options: { temperature: 0 }, maxOutputTokens: 64 }],
+          providerPolicy: { localOnly: true },
+          rag: { kind: "none" },
+        }),
+      ],
+      queue: { tickMs: 100, maxRunMs: 170_000 },
+    });
+    try {
+      const r = await app.inject({ method: "POST", url: `/v1/projects/${pid}/chat`, payload: { message: "Say hello in one short sentence." }, headers });
+      expect(r.statusCode, r.body).toBe(200);
+      const msg = r.json().message;
+      expect(msg.answeredBy).toEqual({ provider: "ollama", model: chatModel, fallback: true });
+      expect(msg.content.trim().length).toBeGreaterThan(0);
+      let usage = (await app.inject({ url: `/v1/projects/${pid}/me/usage`, headers })).json();
+      for (let i = 0; i < 20 && usage.user.requests === 0; i++) {
+        await sleep(100);
+        usage = (await app.inject({ url: `/v1/projects/${pid}/me/usage`, headers })).json();
+      }
+      expect(usage.user.requests).toBe(1);
+      expect(usage.user.outputTokens).toBeGreaterThan(0);
+      console.log(`[live] fallback ${chatModel}: "${msg.content.trim().slice(0, 120)}"; usage ${JSON.stringify(usage.user)}`);
+    } finally {
+      await app.close();
+    }
+  }, 180_000);
+});
+
+const toolModel = process.env.LIVE_TOOL_MODEL ?? "qwen3.5:latest"; // gemma3 has no tool calling in Ollama
+describe.skipIf(!url)(`live tool calling with a real local model (Ollama ${toolModel})`, () => {
+  it("proposes only pages and tools the server offered; the server validates them before they are shown", async () => {
+    const pid = "live-tools";
+    const headers = { "x-chatbot-user": `live-${randomUUID().slice(0, 6)}` };
+    const { app } = await testApp({
+      projects: [
+        project({
+          id: pid,
+          name: "Brightleaf Desk (fictional)",
+          provider: { kind: "ollama", baseUrl: url, model: toolModel, options: { temperature: 0 } },
+          rag: { kind: "none" },
+          auth: { kind: "demo", roles: ["contributor"] },
+          app: {
+            menu: [
+              { id: "reports", label: "Reports", path: "/reports" },
+              { id: "admin", label: "Admin", path: "/admin", roles: ["admin"] }, // hidden from this user and the model
+            ],
+            tools: [
+              {
+                name: "create_ticket",
+                label: "Create a ticket",
+                description: "Create a support ticket.",
+                run: "client",
+                params: { title: { type: "string", required: true, maxLength: 80 }, priority: { type: "string", enum: ["low", "high"] } },
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    try {
+      const ask = async (message: string) => {
+        const r = await app.inject({ method: "POST", url: `/v1/projects/${pid}/chat`, payload: { message }, headers });
+        expect(r.statusCode, r.body).toBe(200);
+        return r.json() as { actions?: { type: string; to?: string; command?: string; params?: Record<string, unknown> }[] };
+      };
+      const nav = await ask("Please take me to the reports page.");
+      expect(nav.actions).toContainEqual({ type: "navigate", to: "/reports", label: "Reports" });
+      const admin = await ask("Open the admin page for me.");
+      expect((admin.actions ?? []).some((a) => a.to === "/admin")).toBe(false);
+      const ticket = await ask("Create a support ticket titled Printer jam with high priority.");
+      const t = (ticket.actions ?? []).find((a) => a.command === "create_ticket");
+      expect(t, JSON.stringify(ticket.actions)).toBeDefined();
+      expect(t!.params).toMatchObject({ priority: "high" });
+      expect(String(t!.params!.title).toLowerCase()).toContain("printer jam");
+      console.log(`[live] ${toolModel} tools: nav=${JSON.stringify(nav.actions)} admin=${JSON.stringify(admin.actions ?? [])} ticket=${JSON.stringify(ticket.actions)}`);
+    } finally {
+      await app.close();
+    }
+  }, 300_000);
+});

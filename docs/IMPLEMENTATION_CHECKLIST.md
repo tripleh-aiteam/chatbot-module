@@ -1,4 +1,4 @@
-# Implementation checklist — 2.3.0
+# Implementation checklist — 2.5.0
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
@@ -183,6 +183,94 @@ database `chatbot_lifecycle_test`, fictional data).
 | 90 | Local review `#lifecycle`: export, delete with queue, delete during generation, clean-up failure and recovery, retention dry run and apply; dev controls refused in production | `apps/showcase/src/review.tsx`, `review-lifecycle`, `devLifecycleControls` | e2e "every lifecycle check passes"; production refusal test | ✅ |
 | 91 | Logs, backups and provider retention documented as outside deletion; no legal-certification claim | DATA_LIFECYCLE §6, §10 | review of the document | ✅ |
 
+## 2.4.0: chat UI (Stage A of [NEXT_STAGE_PLAN.md](NEXT_STAGE_PLAN.md))
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 92 | Safe Markdown: tables, code blocks (also unfinished while streaming), lists, quotes; no HTML rendered; only http(s)/mailto links; images blocked unless `allowImage` | `react/markdown.tsx` | `markdown.test.tsx` (8 tests: script/`on*` text stays inert, `javascript:` links dropped, image placeholder); `ChatPanel.test.tsx` "renders answers as safe Markdown…" | ✅ |
+| 93 | Copy answer and copy code with feedback | `react/clipboard.ts`, `CopyButton` | `ChatPanel.test.tsx` "copy says whether it worked…"; e2e "messages UI" | ✅ |
+| 94 | Edit a sent message without rewriting history; regenerate as a branch | `conversations/routes.ts`, `branchConversation` (memory and PostgreSQL), `useChat.editMessage/regenerate` | `conversations.test.ts` (20 tests, both modes: copies, idempotency, other user 404, streaming → interrupted); `ChatPanel.test.tsx`; e2e "messages UI" | ✅ |
+| 95 | Waiting messages of the original: explicit keep or cancel, never silent | `source_has_pending` | same tests; review check `msg-pending-decision` | ✅ |
+| 96 | Conversation list, search, rename | `ConversationList.tsx`, `GET ?q=`, `PATCH` | `conversations.test.ts` (search escapes `%`/`_`, rename limits); review check `msg-list-search-rename` | ✅ |
+| 97 | Inline, full page, sidebar and floating layouts; phone full screen | `ChatPanel` `layout`, `ChatWidget`, `SCOPED_CSS` | e2e "layouts: widget full screen on phone"; review `#layouts` | ✅ |
+| 98 | Light/dark/auto themes with scoped tokens; replaceable components; logo | `react/theme.ts`, `components` prop | `ChatPanel.test.tsx` "themes and layouts…", "the host can replace…"; review `#layouts` (dark Korean demo) | ✅ |
+| 99 | Keyboard focus, reduced motion, Korean IME, en/ko | `SCOPED_CSS`, `isComposing` checks, `strings.ts` | `ChatPanel.test.tsx` "…Enter during IME composition does not send"; review check `lay-a11y-css` | ⚠️ no screen-reader or automated contrast audit |
+| 100 | Local review `#messages` and `#layouts` | `apps/showcase/src/review.tsx`, project `review-messages` | e2e `review.spec.ts` | ✅ |
+
+## 2.5.0: knowledge evidence and evaluation (Stage B)
+
+Semantics: [RAG.md](RAG.md). Server tests run in memory **and** PostgreSQL mode (isolated database `chatbot_rag_test`).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 101 | Full evidence for the model, separate from people's previews | `toEvidence`, `evidenceBlock`, `Evidence` | `rag-evidence.test.ts` "the model gets the FULL passage…" (both modes) | ✅ [Adapter-tested] |
+| 102 | Model-aware token budget: evidence, attachments, history; marked cuts; citations = what was sent | `context-budget.ts`, `ChatService.prepare` | "context budget" tests; "a small context window drops…" | ⚠️ token counts are estimates (no tokenizer per model) |
+| 103 | Citation-number validation | `protocol/citations.ts`, ChatPanel marks, server log | "citation check" tests; `ChatPanel.test.tsx` "ChatPanel citations"; review `rag-unknown` | ✅ |
+| 104 | Source locations (section, page) and effective dates | `chunkDocument`, migration 007, `Citation.location` | "passages know where they are"; review `rag-location`; eval location metric | ✅ |
+| 105 | Follow-up retrieval | `rag/query.ts` `retrievalQuery` | "a follow-up is searched together…"; eval follow-up hits 2/2 on vs 0/2 off | ✅ |
+| 106 | Missing and conflicting evidence behaviour | `RULES`, `NOTHING_FOUND` | "when nothing is found the model is told so…" | ⚠️ instructions only; how well a model follows them is measured by `eval:rag --answers` (RAG.md §7) |
+| 107 | Current-version handling | `effectiveAt`, prompt rule | conflict questions in the evaluation set | ⚠️ relies on the ingester stating dates |
+| 108 | Safe reindexing with per-record failure isolation | `KnowledgeService.reindex`, `chatbot-server reindex` | "reindexing" tests (both modes, incl. pre-2.5 documents); CLI run against the dev database | ✅ |
+| 109 | Evaluation set: dev and held-out, en/ko, answerable, unanswerable, permission, conflict, follow-up; separate retrieval and answer metrics | `eval/rag`, `npm run eval:rag` | `rag-eval.test.ts` (mock); bge-m3 and snowflake-arctic-embed2 runs **[Real-local-model-tested]** | ✅ |
+| 110 | Local review `#rag` | `review.tsx`, project `review-rag` | e2e `review.spec.ts` | ✅ |
+
+## 2.6.0: reading files (Stage C)
+
+Semantics: [FILES.md](FILES.md).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 111 | PDF text by page, off the server thread, with deadline and heap limit | `attachments/pdf.ts` (unpdf in a worker) | `files.test.ts` "PDF reader"; real-tool PDF (Chrome, en/ko) | ✅ |
+| 112 | DOCX (headings, tables), XLSX (sheets, dates), PPTX (slides) | `attachments/office.ts`, `attachments/zip.ts` | `files.test.ts` "Office readers"; python-docx and openpyxl files | ✅ |
+| 113 | ZIP bomb, encryption and entity-expansion safety | `zip.ts` limits, `decodeXml` | "refuses ZIP bombs…"; "an entity declaration … is not expanded" | ✅ |
+| 114 | Content check against the claimed type | `contentMismatch`, upload route | "content check"; API "a file whose bytes do not match…"; review `files-mismatch` | ✅ |
+| 115 | Reading status, reasons and truncation, shown to people and the model | `readAttachment`, `AttachmentRef.reading`, migration 008, chips | `files.test.ts` "readAttachment"; `strings.test.ts`; e2e "files UI" | ✅ |
+| 116 | Page and section locations for knowledge made from files | `POST …/documents { attachmentId }`, form feeds → `chunkDocument` | API "knowledge from an uploaded PDF keeps page locations"; review `files-pdf`, `files-office` | ✅ |
+| 117 | OCR hook, off by default, with a declared location | `attachments/ocr.ts`, `attachments.ocr` | fake local OCR server in `files.test.ts`; review `files-ocr` (FAKE upstream) | ⚠️ [Adapter-tested] only; no real OCR engine tested |
+| 118 | Local review `#files` | `review.tsx`, project `review-files` | e2e `review.spec.ts` | ✅ |
+
+## 2.7.0: models, fallback and budgets (Stage D)
+
+Semantics: [PROVIDERS.md](PROVIDERS.md).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 119 | Fallback chain, only before the first text; never splices two models | `providers/chain.ts` | `providers.test.ts` "falls back…", "never splices…"; review `prov-fallback` (real connection failure) | ✅ |
+| 120 | Retries opt-in (default 0), retryable errors only | `ProviderChain`, `providerPolicy.retries` | "retries the same provider only when the project asks…" | ✅ |
+| 121 | Cooldown and recovery; a lone provider is always tried | `ProviderChain` health | "cools a failing provider down…", "a lone provider that is cooling down…" | ✅ |
+| 122 | First-token and idle deadlines | `withDeadlines` | "gives up on a provider that sends nothing…", "ends an answer that stops arriving…" | ✅ |
+| 123 | Context-window eligibility | `contextWindow` | "skips a provider whose context window is too small…" | ✅ |
+| 124 | Local data never sent to a remote fallback by default; `localOnly` | `location`, `remoteFallbackWithContext`, `validateProviderPolicy` | "does not send retrieved knowledge or attachments…", "localOnly refuses…"; review `prov-no-context-to-cloud` (the FAKE cloud's received prompts are checked) | ✅ |
+| 125 | Native Anthropic adapter | `providers/anthropic.ts` | fake server: request shape, headers, stream, cut-off, errors | ⚠️ [Adapter-tested] only; **no real Anthropic call** (no key or spending approval) |
+| 126 | Native Gemini adapter | `providers/gemini.ts` | fake server: request shape, key in header (not URL), stream, cut-off, errors | ⚠️ [Adapter-tested] only; **no real Gemini call** |
+| 127 | Ollama as a fallback behind a failed main model | `createProviderChain` | `npm run test:live` "live fallback to a real local model": gemma3:4b answered behind a main model that refused connections **[Real-local-model-tested]** | ✅ |
+| 128 | Daily token budgets per user and project; `429 budget_exceeded` before the model is called | `ChatService.budgetRefusal`, `turnError` | "counts each user's tokens…" (memory and PostgreSQL); review `prov-budget` | ✅ |
+| 129 | Usage counting (provider numbers or estimates), own numbers only | `usage_daily`, migration 009, `GET …/me/usage`, `myUsage()` | "usage totals add up…", "estimates tokens…", `client.test.ts`; review `prov-usage` | ✅ |
+| 130 | Which model answered, stored and shown | `Message.answeredBy`, `messages.answered_by`, panel note | API "a fallback answers… records who answered"; `ChatPanel.test.tsx`; e2e "providers UI" | ✅ |
+| 131 | Local review `#providers` | `review.tsx`, projects `review-providers`, `review-budget` | e2e `review.spec.ts` | ✅ |
+| 132 | Application registry: pages and tools, checked at load | `app-registry.ts` `validateApp`, `projects.ts` | `actions.test.ts` "refuses unsafe or ambiguous declarations…"; `units.test.ts` review projects | ✅ |
+| 133 | Exact parameter checks; unknown parameters refused | `checkParams` | "checks parameters exactly…"; review `act-confirm-exact` | ✅ |
+| 134 | The model is told and offered only this user's pages and tools | `toolSpecs`, `appPromptBlock`, `authorizeAction`, `ChatService.offer` | "offers only what this user may use…", "tells the model only…", API "offers proposals only…", "the model is told only…"; review `act-by-role`, `act-offer-allowed-only` | ✅ |
+| 135 | Tool calling in adapters | `openai-compatible.ts`, `ollama.ts`, `mock.ts`; `anthropic.ts`, `gemini.ts` since 2.8.1 (row 140) | fake servers; `npm run test:live` "live tool calling" with qwen3.5 **[Real-local-model-tested]** | ✅ |
+| 136 | Every click re-checked with current roles, owner only | `POST …/actions/:index/check`, panel `clickAction` | "a click is re-checked with the user's CURRENT roles…"; `ChatPanel.test.tsx`; review `act-other-user` | ✅ |
+| 137 | Confirmation with exact values before a server tool | panel dialog, `409 confirmation_required` | "a server tool runs only after confirmation…"; `ChatPanel.test.tsx`; e2e "actions UI" | ✅ |
+| 138 | Server tool runs once, as the user, with a signed assertion and an idempotency key; honest failures | `tool-runner.ts`, `action_runs` (migration 010) | "…exactly once, as the clicking user", "a failed or timed-out tool is reported honestly and never repeated", "deleting the conversation deletes its tool runs"; review `act-run-once`, `act-app-own-rule` | ✅ against the FAKE application only; **no real application connected** |
+| 139 | Local review `#actions` | `review.tsx`, project `review-actions`, fake upstream `/tools` | e2e `review.spec.ts` | ✅ |
+| 140 | Tool calling in the native Anthropic and Gemini adapters, with argument checks (2.8.1) | `anthropicTools` (`input_schema`, streamed `input_json_delta`), `geminiTools` (`functionDeclarations`, `functionCall`), `argsObject` | `providers.test.ts` "anthropic: tools…", "gemini: tools…", malformed arguments dropped | ⚠️ [Adapter-tested] with fake servers only; **no real Anthropic or Gemini call** |
+| 141 | A model without tool calling is marked and told so | `ProviderCommon.tools: false`, `toolCalling()` = all/some/none, `GET …/app` `toolCalling`, prompt sentence | "a model that cannot call tools gets none…"; "toolCalling all/some/none" | ✅ |
+| 142 | The whole request is budgeted: instructions, application block, tool schemas, history, evidence, answer allowance (2.8.1) | `planContext({ tools })`, `estimateToolTokens`, chain context-window check per entry | "the budget includes tools", "chain withholds tools and counts them" | ✅ |
+| 143 | Export includes tool proposals and outcomes as inert records; an unfinished run is "unknown" (2.8.1) | `ExportData.actionRuns`, `outcomeOf`, Markdown "outcome unknown" | `actions.test.ts` export outcome test (memory and PostgreSQL) | ✅ |
+| 144 | Voice is opt-in per project and per host; capabilities published without addresses or keys (2.9) | `voice` config, `validateVoice`, `publicVoiceInfo`, `features.voice`, `ChatPanel voice`, embed `voice` / `data-voice` | `voice.test.ts` "tells clients no service address…", "is not offered when…"; `VoicePanel.test.tsx` "is shown only when…"; external check (mic absent in React app, present in the HTML embed) | ✅ |
+| 145 | Transcription route: verified identity first, audio checked from its bytes, limits, deadline, cancel, usage | `voice/routes.ts`, `voice/audio.ts`, migration 011 | `voice.test.ts` (memory and PostgreSQL): fixtures, mismatch, malformed, oversized, too long/short, busy, rate, ceiling, budget, timeout, cancel over HTTP, 401, CORS preflight | ✅ [mock service] |
+| 146 | Pluggable transcription: mock, Whisper-compatible HTTP (local or permitted remote); local-only never goes remote | `voice/transcribers.ts`, `voice/config.ts` | FAKE whisper server: multipart fields, key only server-side, error mapping, one request; config refusals | ⚠️ whisper-http [Adapter-tested] only; **no real recognition run** (no service or model here) |
+| 147 | Browser recording: negotiated type, permission from a click, limits, one at a time, release on stop/cancel/pagehide/unmount | `voice/capture.ts` | `voice.test.ts` (simulated device); e2e `voice.spec.ts` with Chrome's simulated capture device | ✅ [simulated device]; **no real microphone** |
+| 148 | Review/edit before Send; never auto-sent; Send goes through the normal queue | `react/voice.tsx`, `ChatPanel` | `VoicePanel.test.tsx`; e2e "the transcript waits in the box", "stays editable, and Send queues it" | ✅ |
+| 149 | Late results dropped on cancel, account/project/conversation switch, unmount; 401 keeps the text | `useVoice` session key and generation | `VoicePanel.test.tsx` "late result…", "unmounting…", "expired sign-in…" | ✅ |
+| 150 | Read aloud / Stop speaking, optional auto-read (off by default), speech text without formatting noise | `voice/speech.ts`, `ReadAloudButton`, `prepareSpeechText` | `voice.test.ts` (simulated speech), `VoicePanel.test.tsx`, e2e with a speech STUB | ✅ [stub]; no audible voice checked |
+| 151 | Privacy: audio in memory only, not logged, not kept; transcripts not logged | route design, log fields | `voice.test.ts` "logs record the outcome…", "holds nothing afterwards"; review `voice-cancel-cleanup` | ✅ |
+| 152 | Real-format en/ko fixtures and a documented scoring rubric | `apps/showcase/public/review-fixtures/`, `live-whisper.test.ts`, VOICE.md | rubric unit test; live test skipped (no `LIVE_WHISPER_URL`) | ⚠️ rubric ready; **not run against real recognition** |
+| 153 | Local review `#voice` | `review.tsx`, project `review-voice` | e2e `review.spec.ts` (13 checks) and `voice.spec.ts` | ✅ |
+
 ## Product backlog against the original requirements
 
 Status: **verified** (checked by tests or the external check) · **partial** (works with a stated gap) · **missing** ·
@@ -191,14 +279,14 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 | Area | Status | What exists | What is missing |
 |---|---|---|---|
 | Installability and onboarding | partial | Tarballs, `chatbot-server` CLI, QUICKSTART, external React/HTML/headless check (rows 65–70) | Registry publication (decision), container image, more tested platforms |
-| Flexible layouts, theme and component customization | partial | Panel and widget (position, width, height, responsive `min()` sizing), `theme` (colour, radius, font), `style`/`className`, `headerExtra`, en/ko | Custom message renderers or slots, dark mode tokens, full CSS-variable theming |
-| Markdown, code blocks, copy, edit, retry | partial | Plain text with line breaks; edit and remove **queued** messages; Retry/Skip for failed answers | Markdown and code-block rendering, copy button, editing a **sent** message |
-| Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible` and `http` **[Adapter-tested]** with fake gateways; `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row); native Anthropic/Gemini adapters |
-| Eligible fallback, cooldown, retries, deadlines, budgets | partial | Run deadline (`maxRunMs`), upstream timeouts, lease recovery, explicit Retry, client transport retries for submit, per-project rate limit, `maxActivePerOwner`, queue limit | Provider fallback chain with eligibility and cooldown, token or cost budgets per user/project |
-| RAG evidence, token budgeting, citations, evaluation | partial | Permission filter before ranking, vector + keyword (RRF), chunking, `topK`, numbered citations with revocation handling, history count limit, live test with a real embedder | Token budget for context, evidence completeness checks, a retrieval evaluation set and metrics |
-| PDF / Office extraction and images | missing | Text-like files are read; PDF and images are accepted and stored | PDF and Office text extraction, image understanding (vision models), antivirus hook |
-| Voice, transcription, speech | missing in v2 | Legacy 1.x `ChatbotOverlay` only | v2 voice input and speech output |
-| Menu registry, navigation, authorized tools | partial | `navigate` and `ui_command` actions, sanitized, stored, run only on click through the host's `onAction` / registered `commands` (verified externally) | A declared menu registry per project, server-side authorization of tool calls, tools with server effects |
+| Flexible layouts, theme and component customization | verified | Inline, full page, sidebar, floating (phone full screen); light/dark/auto tokens as scoped CSS variables; replaceable Markdown, CodeBlock, Sources, EmptyState; logo (rows 97–98) | Screen-reader audit |
+| Markdown, code blocks, copy, edit, retry | verified | Safe Markdown and code blocks, copy, edit a sent message and regenerate as branches, conversation list with search and rename (rows 92–96) | — |
+| Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible`, `http`, native `anthropic` and `gemini` **[Adapter-tested]** with fake servers (2.7); `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row): needs keys and spending approval |
+| Eligible fallback, cooldown, retries, deadlines, budgets | verified | Fallback chain with context-window and local-data eligibility, opt-in retries, cooldown, first-token and idle deadlines, daily token budgets per user/project, usage counting (rows 119–131) | Cost (money) budgets; cooldown shared across processes |
+| RAG evidence, token budgeting, citations, evaluation | verified | Full evidence with locations and dates, token budget, citation check, follow-up retrieval, reindex, evaluation set with real local embedders (rows 101–110) | Tokenizer per model, re-ranking, a larger evaluation set |
+| PDF / Office extraction and images | partial | PDF, DOCX, XLSX, PPTX read with pages and sections; OCR hook (rows 111–118) | Image understanding (vision models), a real OCR engine, antivirus hook |
+| Voice, transcription, speech | partial | Record → transcribe → review → Send; mock and Whisper-compatible services; read-aloud with browser voices; en/ko (rows 144–153) | Real recognition and a real microphone not yet checked; Firefox/Safari recording untested; no self-hosted speech voice |
+| Menu registry, navigation, authorized tools | verified (fake application) | Menu registry, role-filtered tools, re-check on click, confirmation, server tools run once (rows 132–143) | A real application connected (future, per application) |
 | Conversation export, deletion, retention | verified | Export JSON/Markdown, owner deletion, file clean-up outbox, opt-in retention with activation, deletion ledger (rows 73–91) | Export or delete **all** of one user's data in one request; admin deletion; secure erase |
 | Multi-server operation | partial | Queue claims, leases and fencing are safe across processes (PostgreSQL) | Shared rate limiter and JWKS cache, live tokens across processes (tabs elsewhere see text each ~1.5 s) |
 | Monitoring, backup, restoration | partial | `/v1/health`, structured logs, durable PostgreSQL storage, retention run records, deletion-ledger re-apply after a restore | Metrics, alerts, a tested end-to-end backup and restore (`pg_dump` + files) |
@@ -208,19 +296,19 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 ## Next stage, inside chatbot-module (prioritized)
 
 **P1**
-1. **Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.
+1. ~~**Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.~~ Done in 2.4.0.
 2. **Multiple instances:** a shared rate limiter and JWKS cache, live tokens across processes.
 3. **Backup and restore** end to end (`pg_dump` + attachment files + ledger re-apply); basic metrics.
 4. **User-level data requests:** export or delete all of one user's conversations at once; admin deletion.
 
 **P2**
-5. **Attachments:** PDF and Office text extraction, images for vision-capable models, antivirus hook.
-6. **Provider fallback** with eligibility and cooldown, and token or cost budgets.
-7. **RAG quality:** context token budget, retrieval evaluation set.
+5. **Attachments:** ~~PDF and Office text extraction~~ (done in 2.6.0); images for vision-capable models, antivirus hook.
+6. ~~**Provider fallback** with eligibility and cooldown, and token budgets.~~ Done in 2.7.0 (cost budgets remain).
+7. ~~**RAG quality:** context token budget, retrieval evaluation set.~~ Done in 2.5.0.
 8. **Operations:** admin API/UI for paused conversations; container image for the server.
 
 **P3**
-9. **Voice** in v2.
+9. ~~**Voice** in v2.~~ Done in 2.9.0 (real recognition and microphone checks remain).
 10. **Dev runner:** `npm run dev` does not notice when the API crashes under `tsx watch`.
 
 Known limits that stay: membership changes in the identity provider apply when the token expires.

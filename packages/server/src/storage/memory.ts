@@ -9,10 +9,11 @@ import type { Conversation, Message } from "@triple-h/chatbot/protocol";
 import { canRead, type Reader } from "../auth/permissions.js";
 import { terms } from "../embeddings/index.js";
 import { rrf } from "../rag/index.js";
-import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { keywordTerms } from "../rag/query.js";
+import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { MemoryLifecycleStore } from "../lifecycle/memory.js";
 import { MemoryQueueStore } from "../queue/memory.js";
-import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
+import type { ActionRun, BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
 
 export type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
@@ -22,6 +23,33 @@ export class MemoryConversationStore implements ConversationStore {
   private messages = new Map<string, StoredMessage[]>();
   private attachments = new Map<string, StoredAttachment>();
   private attachmentCreated = new Map<string, number>();
+  /** Server-tool runs (2.8), keyed "<messageId>:<index>"; removed with their conversation (purgeSync). */
+  private actionRuns = new Map<string, ActionRun>();
+
+  async claimActionRun(messageId: string, index: number, ranBy: string): Promise<{ claimed: boolean; run: ActionRun }> {
+    const key = `${messageId}:${index}`;
+    const existing = this.actionRuns.get(key);
+    if (existing) return { claimed: false, run: { ...existing } };
+    const run: ActionRun = { messageId, index, status: "running", ranBy, createdAt: new Date().toISOString() };
+    this.actionRuns.set(key, run);
+    return { claimed: true, run: { ...run } };
+  }
+
+  async finishActionRun(messageId: string, index: number, outcome: { status: "done" | "failed"; message?: string; error?: { code: string; message: string } }): Promise<void> {
+    const run = this.actionRuns.get(`${messageId}:${index}`);
+    if (run) Object.assign(run, outcome, { finishedAt: new Date().toISOString() });
+  }
+
+  /** Runs of these messages (2.8.1, for exports). */
+  actionRunsSync(messageIds: string[]): ActionRun[] {
+    const ids = new Set(messageIds);
+    return [...this.actionRuns.values()].filter((r) => ids.has(r.messageId)).map((r) => ({ ...r }));
+  }
+
+  async getActionRun(messageId: string, index: number): Promise<ActionRun | null> {
+    const run = this.actionRuns.get(`${messageId}:${index}`);
+    return run ? { ...run } : null;
+  }
 
   async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
     if (clientRequestId) {
@@ -40,12 +68,65 @@ export class MemoryConversationStore implements ConversationStore {
     return c && owns(c, owner) ? strip(c) : null;
   }
 
-  async listConversations(owner: Owner, limit = 50): Promise<Conversation[]> {
+  async listConversations(owner: Owner, limit = 50, query?: string): Promise<Conversation[]> {
+    const q = query?.toLocaleLowerCase();
+    const matches = (c: MemConversation) =>
+      !q ||
+      c.title.toLocaleLowerCase().includes(q) ||
+      (this.messages.get(c.id) ?? []).some((m) => (m.role === "user" || m.role === "assistant") && m.content.toLocaleLowerCase().includes(q));
     return [...this.conversations.values()]
-      .filter((c) => owns(c, owner))
+      .filter((c) => owns(c, owner) && matches(c))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, limit)
       .map(strip);
+  }
+
+  async renameConversation(owner: Owner, id: string, title: string): Promise<Conversation | null> {
+    const c = this.conversations.get(id);
+    if (!c || !owns(c, owner)) return null;
+    c.title = title; // not activity: updatedAt (the retention clock) is unchanged
+    return strip(c);
+  }
+
+  async branchConversation(owner: Owner, input: BranchInput): Promise<BranchResult> {
+    const src = this.conversations.get(input.sourceId);
+    if (!src || !owns(src, owner)) return { error: "not_found" };
+    const list = this.messages.get(src.id) ?? [];
+    const at = list.findIndex((m) => m.id === input.fromMessageId);
+    if (at < 0) return { error: "message_not_found" };
+    const target = list[at];
+    if (target.role !== "user") return { error: "not_a_user_message" };
+    const source = { content: target.content, attachments: target.attachments ?? [] };
+    if (input.clientRequestId) {
+      const existing = [...this.conversations.values()].find((c) => owns(c, owner) && c.clientRequestId === input.clientRequestId);
+      if (existing) {
+        if (existing.branchedFrom?.conversationId !== src.id || existing.branchedFrom.messageId !== target.id) return { error: "request_conflict" };
+        return { conversation: strip(existing), copied: this.messages.get(existing.id)?.length ?? 0, source, created: false };
+      }
+    }
+    const now = new Date().toISOString();
+    const c: MemConversation = {
+      id: randomUUID(),
+      projectId: owner.projectId,
+      tenantId: owner.tenantId,
+      userId: owner.subject,
+      title: input.title,
+      createdAt: now,
+      updatedAt: now,
+      clientRequestId: input.clientRequestId,
+      branchedFrom: { conversationId: src.id, messageId: target.id, kind: input.kind },
+    };
+    const copies = list.slice(0, at).map(
+      (m): StoredMessage => ({
+        ...structuredClone(m),
+        id: randomUUID(),
+        conversationId: c.id,
+        status: m.status === "streaming" ? "interrupted" : m.status,
+      }),
+    );
+    this.conversations.set(c.id, c);
+    this.messages.set(c.id, copies);
+    return { conversation: strip(c), copied: copies.length, source, created: true };
   }
 
   async addMessage(m: NewMessage): Promise<Message> {
@@ -79,7 +160,7 @@ export class MemoryConversationStore implements ConversationStore {
     this.updateMessageSync(id, patch);
   }
 
-  updateMessageSync(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status" | "actions">> & { provenance?: Provenance; sourceRefs?: string[] }): void {
+  updateMessageSync(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status" | "actions" | "answeredBy">> & { provenance?: Provenance; sourceRefs?: string[] }): void {
     for (const list of this.messages.values()) {
       const msg = list.find((m) => m.id === id);
       if (msg) {
@@ -127,6 +208,9 @@ export class MemoryConversationStore implements ConversationStore {
   }
 
   purgeSync(conversationId: string): void {
+    for (const m of this.messages.get(conversationId) ?? []) {
+      for (const key of [...this.actionRuns.keys()]) if (key.startsWith(`${m.id}:`)) this.actionRuns.delete(key);
+    }
     this.conversations.delete(conversationId);
     this.messages.delete(conversationId);
   }
@@ -160,13 +244,18 @@ export class MemoryConversationStore implements ConversationStore {
 interface MemChunk {
   documentId: string;
   content: string;
+  section?: string;
+  page?: number;
   vector: number[];
   model: string;
   terms: Set<string>;
 }
 
 interface MemDocument extends StoredDocument {
+  /** Passages joined (previews). */
   text: string;
+  /** The text as ingested (reindexing). */
+  body: string;
 }
 
 export class MemoryKnowledgeStore implements KnowledgeStore {
@@ -177,7 +266,7 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
     return `${t.tenantId}|${t.projectId}|${t.namespace}|${sourceId}`;
   }
 
-  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: string[], vectors: number[][], model: string) {
+  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: ChunkPiece[], vectors: number[][], model: string) {
     const existing = [...this.docs.values()].find((d) => this.key(d, d.sourceId) === this.key(target, doc.sourceId));
     const acl = access ?? (existing ? { visibility: existing.visibility, grantUsers: existing.grantUsers, grantGroups: existing.grantGroups } : { visibility: "private" as const, grantUsers: [], grantGroups: [] });
     const id = existing?.id ?? randomUUID();
@@ -193,10 +282,14 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       ...acl,
       chunks: pieces.length,
       updatedAt: new Date().toISOString(),
-      text: pieces.join("\n\n"),
+      effectiveAt: doc.effectiveAt,
+      text: pieces.map((p) => p.content).join("\n\n"),
+      body: doc.text,
     });
     this.chunks = this.chunks.filter((c) => c.documentId !== id);
-    pieces.forEach((content, i) => this.chunks.push({ documentId: id, content, vector: vectors[i], model, terms: new Set(terms(content)) }));
+    pieces.forEach((p, i) =>
+      this.chunks.push({ documentId: id, content: p.content, section: p.section, page: p.page, vector: vectors[i], model, terms: new Set(terms([doc.title, p.section, p.content].filter(Boolean).join(" "))) }),
+    );
     return { documentId: id, chunks: pieces.length, created: !existing };
   }
 
@@ -228,7 +321,7 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       const d = this.docs.get(c.documentId);
       return !!d && c.model === model && canRead(d, reader);
     });
-    const q = terms(query);
+    const q = terms(keywordTerms(query).join(" "));
     const byVector = pool
       .map((c) => ({ c, s: dot(c.vector, vector) }))
       .filter((x) => x.s > 0.05)
@@ -243,7 +336,7 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       .slice(0, topK)
       .map(({ item, score }) => {
         const d = this.docs.get(item.c.documentId)!;
-        return { documentId: d.id, sourceId: d.sourceId, title: d.title, url: d.url, content: item.c.content, score };
+        return { documentId: d.id, sourceId: d.sourceId, title: d.title, url: d.url, content: item.c.content, score, section: item.c.section, page: item.c.page, effectiveAt: d.effectiveAt };
       });
   }
 
@@ -266,12 +359,45 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
     this.chunks = this.chunks.filter((c) => c.documentId !== id);
     return true;
   }
+
+  async listForReindex(tenantId: string, projectId: string, after: string | null, limit: number) {
+    return [...this.docs.values()]
+      .filter((d) => d.tenantId === tenantId && d.projectId === projectId && (after === null || d.id > after))
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map((d) => ({ ...meta(d), hasBody: true }));
+  }
+
+  async readBody(id: string) {
+    const d = this.docs.get(id);
+    return d ? { title: d.title, text: d.body, url: d.url, effectiveAt: d.effectiveAt } : null;
+  }
+}
+
+export class MemoryUsageStore implements UsageStore {
+  private readonly rows: UsageEntry[] = [];
+
+  async add(e: UsageEntry): Promise<void> {
+    this.rows.push({ ...e });
+  }
+
+  async totals(q: { tenantId: string; projectId: string; day: string; subject?: string }): Promise<UsageTotals> {
+    const out = { requests: 0, inputTokens: 0, outputTokens: 0, audioMs: 0 };
+    for (const r of this.rows) {
+      if (r.tenantId !== q.tenantId || r.projectId !== q.projectId || r.day !== q.day || (q.subject !== undefined && r.subject !== q.subject)) continue;
+      if (!r.provider.startsWith("transcription:")) out.requests++;
+      out.audioMs += r.audioMs ?? 0;
+      out.inputTokens += r.inputTokens;
+      out.outputTokens += r.outputTokens;
+    }
+    return out;
+  }
 }
 
 export function createMemoryStorage(): Storage {
   const conversations = new MemoryConversationStore();
   const queue = new MemoryQueueStore(conversations);
-  return { conversations, knowledge: new MemoryKnowledgeStore(), queue, lifecycle: new MemoryLifecycleStore(conversations, queue) };
+  return { usage: new MemoryUsageStore(), conversations, knowledge: new MemoryKnowledgeStore(), queue, lifecycle: new MemoryLifecycleStore(conversations, queue) };
 }
 
 function owns(c: MemConversation, o: Owner): boolean {
@@ -279,11 +405,13 @@ function owns(c: MemConversation, o: Owner): boolean {
 }
 
 function strip(c: MemConversation): Conversation {
-  return { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
+  const out: Conversation = { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
+  if (c.branchedFrom) out.branchedFrom = { ...c.branchedFrom };
+  return out;
 }
 
 function meta(d: MemDocument): StoredDocument {
-  const { text: _t, ...rest } = d;
+  const { text: _t, body: _b, ...rest } = d;
   return { ...rest, grantUsers: [...d.grantUsers], grantGroups: [...d.grantGroups] };
 }
 
@@ -293,7 +421,7 @@ export function publicMessage(m: StoredMessage): Message {
 }
 
 export function publicAttachment(a: StoredAttachment) {
-  return { id: a.id, name: a.name, contentType: a.contentType, sizeBytes: a.sizeBytes, textExtracted: a.textExtracted };
+  return { id: a.id, name: a.name, contentType: a.contentType, sizeBytes: a.sizeBytes, textExtracted: a.textExtracted, ...(a.reading ? { reading: a.reading } : {}) };
 }
 
 function dot(a: number[], b: number[]): number {

@@ -14,17 +14,19 @@ import {
   type QueueItem,
   type HealthResponse,
   type StreamEvent,
+  type UsageReport,
 } from "@triple-h/chatbot/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { DEFAULT_ALLOWED_TYPES, extractText, safeDisplayName, type AttachmentStorage } from "./attachments/index.js";
+import { DEFAULT_ALLOWED_TYPES, MAX_EXTRACTED_CHARS, contentMismatch, readAttachment, safeDisplayName, type AttachmentStorage, type ReadResult } from "./attachments/index.js";
+import { httpOcr } from "./attachments/ocr.js";
 import { assertAuthPolicy, AuthError, Authenticator, type AuthPolicy } from "./auth/index.js";
 import { toIdentity, type Principal } from "./auth/types.js";
-import { ChatError, ChatService, ownerOf, titleFrom, validateMessage } from "./chat-service.js";
+import { ChatError, ChatService, ownerOf, titleFrom, utcDay, validateMessage } from "./chat-service.js";
 import { SERVER_VERSION, type ServerConfig } from "./config.js";
-import { publicProjectInfo, type ProjectConfig, type ProjectRegistry } from "./projects.js";
+import { publicProjectInfo, type ProjectConfig, type ProjectRegistry, type ProviderConfig } from "./projects.js";
 import type { ChatProvider, PromptMessage } from "./providers/index.js";
 import { BuiltinRetriever, EmbedderRegistry, HttpRetriever } from "./rag/index.js";
-import { KnowledgeError, KnowledgeService } from "./rag/knowledge.js";
+import { KnowledgeError, KnowledgeService, validDate } from "./rag/knowledge.js";
 import { publicAttachment } from "./storage/memory.js";
 import type { Storage } from "./storage/types.js";
 import { visibleMessages } from "./lifecycle/export.js";
@@ -34,6 +36,10 @@ import { FaultInjectingAttachmentStorage } from "./lifecycle/faults.js";
 import { LifecycleError } from "./lifecycle/types.js";
 import { QueueEvents } from "./queue/events.js";
 import { registerQueueRoutes } from "./queue/routes.js";
+import { cleanTitle, registerConversationRoutes } from "./conversations/routes.js";
+import { registerActionRoutes } from "./actions/routes.js";
+import { registerVoiceRoutes } from "./voice/routes.js";
+import type { Transcriber } from "./voice/transcribers.js";
 import { QueueService, type QueueServiceOptions } from "./queue/service.js";
 import { QueueError } from "./queue/types.js";
 import { QueueWorker, type WorkerOptions } from "./queue/worker.js";
@@ -45,6 +51,10 @@ export interface AppDeps {
   attachments: AttachmentStorage;
   /** Tests inject providers here; production builds them from projects.json. */
   providerFor?: (project: ProjectConfig) => ChatProvider;
+  /** Builds each provider of a project's chain (2.7; tests use fakes). */
+  providerForConfig?: (config: ProviderConfig, project: ProjectConfig) => ChatProvider;
+  /** Tests replace the transcription service (2.9). */
+  transcriberFor?: (project: ProjectConfig) => Transcriber;
   logger?: boolean;
   /** Queue worker and authorization-window settings (tests shorten leases; see queue/worker.ts). */
   queue?: WorkerOptions & QueueServiceOptions & { autoStart?: boolean };
@@ -89,6 +99,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     knowledge: deps.storage.knowledge,
     retrievers: { builtin: new BuiltinRetriever(deps.storage.knowledge, embedders), http },
     providerFor: deps.providerFor,
+    providerForConfig: deps.providerForConfig,
+    usage: deps.storage.usage,
     log: app.log,
   });
   const queueEvents = new QueueEvents();
@@ -146,7 +158,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         origin: !!origin && originAllowed(req as FastifyRequest, origin),
         methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         // delegation headers are deliberately absent: browsers cannot send them cross-origin
-        allowedHeaders: ["content-type", "authorization", USER_HEADER, "accept"],
+        allowedHeaders: ["content-type", "authorization", USER_HEADER, "accept", "x-audio-duration-ms"],
         exposedHeaders: ["www-authenticate", "content-disposition"],
         maxAge: 600,
       });
@@ -229,12 +241,22 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.get<P>("/v1/projects/:projectId/me", { preHandler: withPrincipal }, async (req) => toIdentity(req.principal!));
 
-  app.get<P>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req) => ({
-    conversations: await deps.storage.conversations.listConversations(ownerOf(req.principal!)),
-  }));
+  // The caller's own token use today and the budget that applies (2.7). Never another user's numbers.
+  app.get<P>("/v1/projects/:projectId/me/usage", { preHandler: withPrincipal }, async (req): Promise<UsageReport> => {
+    const p = req.principal!;
+    const day = utcDay();
+    const t = await deps.storage.usage.totals({ tenantId: p.tenantId, projectId: req.project!.id, day, subject: p.subject });
+    const limit = req.project!.budget?.dailyTokensPerUser;
+    return {
+      day,
+      user: { requests: t.requests, inputTokens: t.inputTokens, outputTokens: t.outputTokens, audioSeconds: Math.round(t.audioMs / 1000) },
+      budget: limit === undefined ? {} : { dailyTokensPerUser: limit, remainingForUser: Math.max(0, limit - t.inputTokens - t.outputTokens) },
+    };
+  });
+
 
   app.post<P & { Body: { title?: string; clientRequestId?: string } }>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req, reply) => {
-    const title = typeof req.body?.title === "string" ? req.body.title.slice(0, 120) : "";
+    const title = cleanTitle(req.body?.title);
     const key = req.body?.clientRequestId;
     if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9._:-]{1,100}$/.test(key))) return sendError(reply, 400, "invalid_request_id", "clientRequestId: 1-100 letters, digits or . _ : -");
     reply.code(201);
@@ -242,6 +264,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   registerQueueRoutes(app, withPrincipal, queue);
+  registerConversationRoutes(app, withPrincipal, { conversations: deps.storage.conversations, queue });
+  registerActionRoutes(app, withPrincipal, { conversations: deps.storage.conversations, log: app.log });
+  registerVoiceRoutes(app, withPrincipal, { usage: deps.storage.usage, log: app.log, transcriberFor: deps.transcriberFor });
   registerLifecycleRoutes(app, withPrincipal, { service: lifecycle, retention, cleanup, store: deps.storage.lifecycle, faults, devControls });
 
   app.get<{ Params: { projectId: string; conversationId: string } }>(
@@ -340,7 +365,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       }
       const text = stored?.content ?? "";
       if (text.length > sent) emit({ event: "token", data: { delta: text.slice(sent) } });
-      return { conversationId: cid, item: final, messageId, text, citations, actions };
+      return { conversationId: cid, item: final, messageId, text, citations, actions, answeredBy: stored?.answeredBy };
     } finally {
       unsubscribe();
     }
@@ -349,6 +374,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const turnError = (item: QueueItem): ChatError | null => {
     if (item.state === "queued") return new ChatError(409, "conversation_paused", "The conversation's queue is paused, so this message is waiting. Resume the queue to continue.");
     if (item.state === "failed" || item.state === "interrupted") {
+      // a used-up daily budget is not a passing fault: 429, and retrying today will not help
+      if (item.error?.code === "budget_exceeded") return new ChatError(429, "budget_exceeded", item.error.message, false);
       return new ChatError(item.error?.code === "knowledge_unavailable" ? 503 : 502, item.error?.code ?? "failed", item.error?.message ?? "The answer failed.", true);
     }
     return null;
@@ -361,7 +388,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const status = r.item.state === "completed" ? "complete" : "cancelled";
     return {
       conversationId: r.conversationId,
-      message: { id: r.messageId, conversationId: r.conversationId, role: "assistant", content: r.text, citations: r.citations.length ? r.citations : undefined, createdAt: new Date().toISOString(), status },
+      message: { id: r.messageId, conversationId: r.conversationId, role: "assistant", content: r.text, citations: r.citations.length ? r.citations : undefined, createdAt: new Date().toISOString(), status, answeredBy: r.answeredBy },
       actions: r.actions.length ? r.actions : undefined,
     };
   });
@@ -397,6 +424,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
   });
 
+  /** Reads a file with the project's limits and OCR service. Logs the outcome (never the text). */
+  const readFor = async (project: ProjectConfig, contentType: string, name: string, bytes: Buffer, maxChars: number): Promise<ReadResult> => {
+    const cfg = project.attachments;
+    const result = await readAttachment(contentType, name, bytes, { maxChars, ocr: cfg?.ocr ? httpOcr(cfg.ocr) : undefined, pdf: cfg?.pdf });
+    const r = result.reading;
+    if (r.status !== "read" || r.ocr) app.log.info({ project: project.id, format: r.format, status: r.status, reason: r.reason, ocr: r.ocr }, "attachment reading");
+    return result;
+  };
+
   app.post<P>("/v1/projects/:projectId/attachments", { preHandler: withPrincipal }, async (req, reply) => {
     const project = req.project!;
     const principal = req.principal!;
@@ -413,9 +449,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const bytes = await file.toBuffer(); // throws 413 when larger than the limit
     const id = randomUUID();
     const name = safeDisplayName(file.filename || "file");
+    const mismatch = contentMismatch(contentType, name, bytes);
+    if (mismatch) return sendError(reply, 415, "type_mismatch", `This file is not a valid ${contentType.split(";")[0]}: ${mismatch}.`);
+    const read = await readFor(project, contentType, name, bytes, project.attachments.maxChars ?? MAX_EXTRACTED_CHARS);
     const storageKey = `${project.id}/${id}`;
     await deps.attachments.put(storageKey, bytes);
-    const extractedText = extractText(contentType, name, bytes);
+    const extractedText = read.text;
     const stored = {
       id,
       tenantId: principal.tenantId,
@@ -427,6 +466,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       storageKey,
       extractedText,
       textExtracted: !!extractedText,
+      reading: read.reading,
     };
     await deps.storage.conversations.saveAttachment(stored);
     reply.code(201);
@@ -449,15 +489,34 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return true;
   };
 
-  type DocBody = { sourceId?: string; title?: string; text?: string; url?: string; visibility?: unknown; users?: unknown; groups?: unknown };
+  type DocBody = { sourceId?: string; title?: string; text?: string; attachmentId?: unknown; url?: string; effectiveAt?: unknown; visibility?: unknown; users?: unknown; groups?: unknown };
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   app.post<P & { Body: DocBody }>("/v1/projects/:projectId/documents", { preHandler: withPrincipal }, async (req, reply) => {
     if (!builtinOnly(req, reply) || !browserManagementAllowed(req, reply)) return reply;
-    const { title, text, url } = req.body ?? {};
-    if (typeof title !== "string" || !title.trim() || typeof text !== "string" || !text.trim()) return sendError(reply, 400, "invalid_document", "title and text are required.");
+    const { url } = req.body ?? {};
+    let { title, text } = req.body ?? {};
+    const attachmentId = req.body?.attachmentId;
+    if (attachmentId !== undefined) {
+      // Knowledge from a file the caller uploaded (2.6): read again from the stored bytes, with the document limit.
+      if (text !== undefined) return sendError(reply, 400, "invalid_document", "Send either text or attachmentId, not both.");
+      if (typeof attachmentId !== "string" || !UUID.test(attachmentId)) return sendError(reply, 400, "invalid_document", "attachmentId must be an attachment id.");
+      const [att] = await deps.storage.conversations.getAttachments(ownerOf(req.principal!), [attachmentId]);
+      if (!att) return sendError(reply, 404, "attachment_not_found", "No attachment with this id was uploaded by you in this project.");
+      const read = await readFor(req.project!, att.contentType, att.name, await deps.attachments.get(att.storageKey), 200_000);
+      if (!read.text) {
+        return sendError(reply, 422, "attachment_not_readable", `No text could be read from this file (${read.reading.reason ?? read.reading.status}).`);
+      }
+      if (read.reading.truncated) return sendError(reply, 413, "document_too_large", "The file's text is longer than 200,000 characters or pages; split it.");
+      text = read.text;
+      if (title === undefined) title = att.name;
+    }
+    if (typeof title !== "string" || !title.trim() || typeof text !== "string" || !text.trim()) return sendError(reply, 400, "invalid_document", "title and text (or attachmentId) are required.");
     if (text.length > 200_000) return sendError(reply, 413, "document_too_large", "text is longer than 200,000 characters; split it.");
+    const effectiveAt = req.body.effectiveAt;
+    if (effectiveAt !== undefined && !validDate(effectiveAt)) return sendError(reply, 400, "invalid_effective_at", "effectiveAt must be a date like 2026-01-31.");
     const sourceId = typeof req.body.sourceId === "string" && req.body.sourceId ? req.body.sourceId.slice(0, 200) : randomUUID();
     const access = req.body.visibility === undefined ? undefined : { visibility: req.body.visibility, users: req.body.users, groups: req.body.groups };
-    const info = await knowledge.ingest(req.project!, req.principal!, { sourceId, title: title.slice(0, 300), text, url: typeof url === "string" ? url : undefined }, access);
+    const info = await knowledge.ingest(req.project!, req.principal!, { sourceId, title: title.slice(0, 300), text, url: typeof url === "string" ? url : undefined, effectiveAt: effectiveAt as string | undefined }, access);
     reply.code(201);
     return info;
   });
@@ -491,7 +550,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.post<P & { Body: { query?: string } }>("/v1/projects/:projectId/search", { preHandler: withPrincipal }, async (req, reply) => {
     const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
     if (!query) return sendError(reply, 400, "empty_query", "query is empty.");
-    return { results: await chat.retrieve(req.project!, req.principal!, query.slice(0, 2000), new AbortController().signal) };
+    return { results: (await chat.retrieve(req.project!, req.principal!, query.slice(0, 2000), new AbortController().signal)).map((e) => e.citation) };
   });
 
   // --- legacy 1.x compatibility (stateless; agentId = projectId; same identity rules) ---------------------------------

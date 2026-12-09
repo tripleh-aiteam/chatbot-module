@@ -214,6 +214,507 @@
         }
       },
       "devLifecycleControls": true
+    },
+    {
+      "id": "review-messages",
+      "name": "Review: messages, branches and layouts",
+      "description": "Fictional users. Mock model (no model is called). Ask for \"markdown\" to get a formatting sample. Development-only [slow] and [hold] keep an answer running so waiting messages can be tried with Edit and New answer.",
+      "greeting": {
+        "en": "Messages review. Ask for \"markdown\" to see formatting. Editing a message or asking for a new answer creates a branch.",
+        "ko": "메시지 검토. \"마크다운\"을 요청하면 서식 예시가 나옵니다. 메시지를 수정하거나 새 답변을 요청하면 분기가 만들어집니다."
+      },
+      "suggestions": [
+        "Show me markdown",
+        "[slow] Tell me about the handbook"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      }
+    },
+    {
+      "id": "review-rag",
+      "name": "Review: knowledge evidence and citations",
+      "description": "Fictional users and documents. Mock model and mock (feature-hashing) embedder: no model is called. Development-only [badcite] makes the mock answer cite a number that was not given.",
+      "greeting": {
+        "en": "Knowledge review. Run the checks above first (they add Alice's fictional documents), then ask about kettle care or the K-300. Sources show their page or section; a citation number with no source is flagged.",
+        "ko": "지식 검토. 먼저 위의 검사를 실행하세요(Alice의 가상 문서가 추가됩니다). 그런 다음 주전자 관리나 K-300에 대해 질문해 보세요. 출처에는 쪽이나 절이 표시되고, 출처가 없는 인용 번호는 표시됩니다."
+      },
+      "suggestions": [
+        "How often should I descale the kettle?",
+        "[badcite] How often should I descale the kettle?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 3
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      },
+      "context": {
+        "window": 8192,
+        "answerTokens": 1024,
+        "evidenceTokens": 1500
+      }
+    },
+    {
+      "id": "review-files",
+      "name": "Review: reading files",
+      "description": "Fictional users and files built in the browser. Mock model and mock embedder. OCR goes to the FAKE upstream (/ocr), which answers every image with the same fictional text.",
+      "greeting": {
+        "en": "File reading review. Run the checks above, or attach a PDF, Word, Excel or PowerPoint file: each file shows how it was read.",
+        "ko": "파일 읽기 검토. 위의 검사를 실행하거나 PDF, Word, Excel, PowerPoint 파일을 첨부해 보세요. 파일마다 어떻게 읽었는지 표시됩니다."
+      },
+      "suggestions": [
+        "What does the attached file say?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 3
+      },
+      "attachments": {
+        "enabled": true,
+        "maxChars": 20000,
+        "pdf": {
+          "timeoutMs": 20000,
+          "maxPages": 300
+        },
+        "ocr": {
+          "kind": "http",
+          "url": "env:CHATBOT_REVIEW_UPSTREAM_OCR_URL",
+          "location": "local",
+          "timeoutMs": 5000
+        }
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      },
+      "context": {
+        "window": 8192,
+        "answerTokens": 1024,
+        "evidenceTokens": 1500
+      }
+    },
+    {
+      "id": "review-providers",
+      "name": "Review: providers and fallback",
+      "description": "Fictional. The main model is an address where nothing listens (a real connection failure). Fallback 1 is the FAKE cloud model on the fake upstream (Anthropic format, development only, not Anthropic). Fallback 2 is the local mock model.",
+      "greeting": {
+        "en": "Provider review. The main model is down on purpose: answers come from a fallback, and each answer says so.",
+        "ko": "모델 검토. 기본 모델은 일부러 꺼져 있어 예비 모델이 답하며, 답변마다 그 사실이 표시됩니다."
+      },
+      "suggestions": [
+        "Hello, who is answering?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "openai-compatible",
+        "baseUrl": "http://127.0.0.1:1/v1",
+        "model": "nothing-listens-here",
+        "location": "local",
+        "timeouts": {
+          "firstTokenMs": 5000
+        }
+      },
+      "fallbacks": [
+        {
+          "kind": "anthropic",
+          "model": "fake-cloud-model",
+          "apiKey": "env:CHATBOT_REVIEW_FAKE_CLOUD_KEY",
+          "baseUrl": "env:CHATBOT_REVIEW_UPSTREAM_CLOUD_URL"
+        },
+        {
+          "kind": "mock",
+          "delayMs": 30
+        }
+      ],
+      "rag": {
+        "kind": "builtin",
+        "topK": 3
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      }
+    },
+    {
+      "id": "review-budget",
+      "name": "Review: daily token budget",
+      "description": "Fictional. Mock model; each user may use 1000 tokens per UTC day, then the server refuses with budget_exceeded.",
+      "greeting": {
+        "en": "Budget review. Each user may use 1000 tokens per day here.",
+        "ko": "예산 검토. 여기서는 사용자마다 하루 1000 토큰까지 쓸 수 있습니다."
+      },
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 10
+      },
+      "rag": {
+        "kind": "none"
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "queue": {
+        "maxPending": 10
+      },
+      "budget": {
+        "dailyTokensPerUser": 1000
+      }
+    },
+    {
+      "id": "review-actions",
+      "name": "Review: application actions (Brightleaf Desk, fictional)",
+      "description": "Fictional application. The chatbot can offer its pages and tools; every action is re-checked when clicked, server tools ask for confirmation with the exact values, and run on the FAKE application endpoint at most once.",
+      "greeting": {
+        "en": "Actions review. Try: \"go to page reports\", or \"use tool create_ticket {\\\"title\\\":\\\"Printer jam\\\",\\\"priority\\\":\\\"high\\\"}\".",
+        "ko": "작업 검토. \"go to page reports\" 또는 \"use tool create_ticket\" 을 입력해 보세요."
+      },
+      "suggestions": [
+        "go to page reports",
+        "use tool create_ticket {\"title\":\"Printer jam\",\"priority\":\"high\"}",
+        "use tool close_ticket {\"id\":\"T-1\"}"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 10
+      },
+      "rag": {
+        "kind": "none"
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "app": {
+        "menu": [
+          {
+            "id": "reports",
+            "label": {
+              "en": "Reports",
+              "ko": "보고서"
+            },
+            "path": "/reports",
+            "description": "Monthly reports."
+          },
+          {
+            "id": "tickets",
+            "label": {
+              "en": "Tickets",
+              "ko": "티켓"
+            },
+            "path": "/tickets",
+            "description": "Open support tickets."
+          },
+          {
+            "id": "admin",
+            "label": {
+              "en": "Administration",
+              "ko": "관리"
+            },
+            "path": "/admin",
+            "description": "Settings for administrators.",
+            "roles": [
+              "admin"
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "create_ticket",
+            "label": {
+              "en": "Create a ticket",
+              "ko": "티켓 만들기"
+            },
+            "description": "Create a support ticket in the fictional desk.",
+            "params": {
+              "title": {
+                "type": "string",
+                "required": true,
+                "maxLength": 120
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "normal",
+                  "high"
+                ]
+              }
+            },
+            "run": "server",
+            "server": {
+              "url": "env:CHATBOT_REVIEW_UPSTREAM_TOOLS_URL",
+              "identity": {
+                "mode": "signed-assertion",
+                "audience": "review-upstream",
+                "alg": "ES256",
+                "signingKey": "file:.data/dev-auth/assertion.private.pem",
+                "ttlSeconds": 60
+              },
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "name": "close_ticket",
+            "label": {
+              "en": "Close a ticket",
+              "ko": "티켓 닫기"
+            },
+            "description": "Close a ticket. The fictional application itself allows this only for administrators.",
+            "params": {
+              "id": {
+                "type": "string",
+                "required": true,
+                "maxLength": 20
+              }
+            },
+            "run": "server",
+            "server": {
+              "url": "env:CHATBOT_REVIEW_UPSTREAM_TOOLS_URL",
+              "identity": {
+                "mode": "signed-assertion",
+                "audience": "review-upstream",
+                "alg": "ES256",
+                "signingKey": "file:.data/dev-auth/assertion.private.pem",
+                "ttlSeconds": 60
+              },
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "name": "export_report",
+            "label": {
+              "en": "Export the report",
+              "ko": "보고서 내보내기"
+            },
+            "description": "Export the current report (handled by the page).",
+            "run": "client",
+            "roles": [
+              "admin"
+            ],
+            "confirm": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "review-voice",
+      "name": "Review: voice input and read-aloud",
+      "description": "Fictional. Mock model and MOCK transcription (a fixed sentence per language; no speech recognition). Simulated transcription faults (?fault=fail|slow|hang|empty) are development-only. Browser read-aloud.",
+      "greeting": {
+        "en": "Voice review. Record, check the transcript, then press Send.",
+        "ko": "음성 검토. 녹음하고, 변환된 텍스트를 확인한 뒤 보내기를 누르세요."
+      },
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 40,
+        "faults": true
+      },
+      "rag": {
+        "kind": "none"
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "queue": {
+        "maxPending": 10
+      },
+      "voice": {
+        "transcription": {
+          "kind": "mock",
+          "delayMs": 600,
+          "faults": true,
+          "maxSeconds": 30,
+          "timeoutMs": 3000,
+          "perUserPerMinute": 60
+        },
+        "speech": {
+          "mode": "browser"
+        }
+      }
     }
   ]
 }

@@ -24,6 +24,279 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.9.0] — 2026-12-09
+
+### Voice: record, check the transcript, send; read answers aloud. Also the Stage E fixes (2.8.1)
+
+Details: [docs/VOICE.md](docs/VOICE.md). Migration: [MIGRATION.md](MIGRATION.md#28---29-voice-and-the-281-tool-fixes).
+
+#### Tool calling and budgeting (2.8.1 fixes)
+- **Anthropic and Gemini now pass tools** in their own formats:
+  - Anthropic: `input_schema`, with streamed `tool_use` / `input_json_delta` joined;
+  - Gemini: `functionDeclarations` / `parametersJsonSchema`, read back from `functionCall`.
+  - Arguments that are not a JSON object are dropped, and every proposal is still sanitized and authorized.
+- **`tools: false`** on a provider entry marks a model without tool calling:
+  - it is given no tools;
+  - the prompt says so;
+  - `GET …/app` reports `toolCalling: all | some | none`.
+- **The context budget counts the whole request:**
+  - instructions and the application block;
+  - tool schemas, also per fallback in its context-window check;
+  - history, evidence, and the answer allowance (the larger of the project's and the provider's output limit).
+- **Export** includes tool proposals with their outcomes (`done`, `failed`, `unknown`) as inert records.
+
+#### Voice
+- **Server:**
+  - `voice` project config: transcription `mock` or `whisper-http` (local, or remote only with `allowRemote` and
+    never under `localOnly`), and `speech`;
+  - `POST …/transcriptions` checks identity before reading the body and recognises the container from the bytes
+    (WAV, Ogg, WebM, MP4), with size and duration limits;
+  - limits: one at a time per user, per-minute rate, project ceiling, daily audio budget;
+  - a deadline, cancel on disconnect, and usage in audio seconds (migration 011);
+  - no retries, audio in memory only, and no transcript in the logs;
+  - simulated faults, development only.
+- **Client:** `ChatClient.transcribe(...)` (headless, no browser API) and a new `@triple-h/chatbot/voice` subpath:
+  - `BrowserAudioCapture` (MediaRecorder, type negotiated at run time, one recording at a time, limits, release on
+    every exit);
+  - `BrowserSpeechPlayer`, `prepareSpeechText`, `pickVoice`.
+- **React panel and widget, `voice` prop:**
+  - a mic button, a recording bar with elapsed and maximum time, Stop recording, Discard, Transcribing… and Cancel
+    transcription;
+  - the transcript goes into the message box, never sent by itself;
+  - per-answer Read aloud / Stop speaking, and an auto-read switch (off by default);
+  - en/ko text, 44 px touch targets and reduced motion;
+  - late results dropped on switch, cancel or unmount.
+- **Embed:** `voice` option and `data-voice="on"`.
+
+#### Fixes found while testing
+- The CORS preflight did not allow `x-audio-duration-ms`, so browsers could not send recordings (found by the
+  Chrome e2e test).
+- The elapsed time reset to 0:00 just after recording started.
+- Auto-read missed answers whose id changed when they finished.
+- The audio usage write was not awaited, so a quick second recording could pass the daily audio budget.
+
+#### Review and tests
+- Review section `#voice` (project `review-voice`):
+  - 13 checks against the real API with real-format fixtures;
+  - a chat with a real or SIMULATED microphone, and manual steps.
+- Fixtures: fictional en/ko sentences spoken by Windows SAPI voices, plus the same audio recorded by Chrome
+  (`scripts/record-voice-fixtures.mjs`).
+- e2e `voice.spec.ts`: Chrome's simulated capture device, a speech stub, and a simulated permission refusal.
+- An opt-in live test (`LIVE_WHISPER_URL`) with a WER/CER rubric. It was not run: no service is available.
+
+## [2.8.0] — 2026-12-09
+
+### Application pages and actions: menu registry, tools, re-checks, confirmation with exact values
+
+Details: [docs/ACTIONS.md](docs/ACTIONS.md).
+
+#### Server
+- **`app` block in a project:** `menu` (pages with internal paths, optional roles) and `tools` (typed parameters,
+  optional roles, `run: client | server`, `confirm`).
+  - Checked when the project loads: duplicate ids, outside paths and server tools without a signed identity are
+    refused.
+- **The model may only ask.**
+  - It is given `open_page` (only the pages this user may open) and the tools this user may use. Adapters:
+    `openai-compatible`, `ollama` and `mock`.
+  - Every request goes through the same sanitize-then-authorize step. A refused request offers no button.
+  - Unknown or invalid parameters are refused.
+- **A short application block in the system prompt:** the visible pages and tools, and the page the user is on.
+- **Routes:**
+  - `GET …/app`: what this user may use.
+  - `POST …/messages/:mid/actions/:index/check`: re-checks with the user's roles **now**.
+  - `POST …/actions/:index/run`: server tools only. It needs `{ "confirmed": true }` for tools that ask first.
+- **Server tools run at most once.**
+  - The run is claimed in `action_runs` first. A second request returns the first outcome (`alreadyRun`).
+  - The call carries `Idempotency-Key` and a signed assertion with purpose `tool`.
+  - A timeout is reported as `tool_outcome_unknown` and never re-run.
+  - The application's own 401/403 is reported as `tool_refused`.
+- Migration `010_action_runs.sql`.
+- Projects without `app` behave as before. A project with `app` refuses `navigate` to outside addresses.
+
+#### Client and React
+- `ChatClient.appInfo()`, `checkAction()` and `runAction()`. In the protocol: `AppInfo`, `ActionCheck`,
+  `ActionRunResult`, and `ui_command.run` / `confirm`.
+- **The panel:**
+  - checks every click with the server;
+  - asks first with a dialog that lists every value exactly;
+  - shows the result under the button (en/ko);
+  - disables only the button being run.
+  - Against an older server, page buttons still work.
+
+#### Fixes
+- Review page: the queue's manual steps were also shown under the knowledge, files and models chats. They are now
+  shown only under the queue.
+
+#### Review
+- Local review section `#actions`:
+  - project `review-actions` (a fictional "Brightleaf Desk");
+  - the FAKE application endpoint `/tools` on the fake upstream, which verifies the assertion, keeps its own
+    admin rule and answers each Idempotency-Key once.
+- An e2e "actions UI" test.
+- A live test with a real local model (`LIVE_TOOL_MODEL`, default `qwen3.5`). It is optional and not part of
+  `verify`.
+
+## [2.7.0] — 2026-12-09
+
+### Models: fallback chain, native Anthropic and Gemini adapters, deadlines, budgets
+
+Details: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+#### Server
+- **Provider chain:** `fallbacks` (up to 4) after the project's provider.
+  - A fallback is tried only before the first text, never in the middle of an answer.
+  - `providerPolicy.retries` defaults to 0, so nothing is retried on its own, as before.
+  - Cooldown after repeated failures, only while another provider is available.
+  - A provider is skipped when the prompt does not fit its `contextWindow`.
+- **Local data stays local:** a remote fallback is skipped for questions that carry retrieved knowledge or
+  attachments, unless `providerPolicy.remoteFallbackWithContext` is set.
+  - `providerPolicy.localOnly` refuses to load a project with any remote provider.
+  - Every provider has a `location` (local or remote), with safe defaults per kind.
+- **Deadlines:** `timeouts.firstTokenMs` (default 120 s) and `timeouts.idleMs` (default 60 s).
+- **Native adapters `anthropic` and `gemini`.** Keys only as `env:` or `file:` references.
+  - **Tested against fake servers only.** Never checked against the real services: no keys and no spending approval.
+- **`maxOutputTokens`** per provider, passed on in each adapter's own form.
+- **Token counting and daily budgets:**
+  - `usage_daily` counts the provider's numbers, or estimates them.
+  - `budget.dailyTokensPerUser` and `budget.dailyTokensPerProject` refuse with `429 budget_exceeded` before the model
+    is called.
+  - `GET …/me/usage`.
+- **`Message.answeredBy`** records which model answered and whether it was a fallback.
+- Migration `009_providers_usage.sql`.
+- Model base URLs accept `env:` references.
+
+#### Client and React
+- `ChatClient.myUsage()`; `UsageReport` and `AnsweredBy` in the protocol.
+- The panel notes "Answered by a backup model" (en/ko) when a fallback answered.
+
+#### Fixes
+- A queued turn refused for budget now reports `429 budget_exceeded` (not retryable) instead of a retryable 502. This
+  was found while writing the tests.
+
+#### Review
+- Local review section `#providers`:
+  - project `review-providers`: the main model is a real connection failure, fallback 1 is a FAKE cloud model on the
+    fake upstream, fallback 2 is the mock;
+  - project `review-budget`.
+- An e2e "providers UI" test.
+
+## [2.6.0] — 2026-12-09
+
+### Reading files: PDF, Word, Excel, PowerPoint, OCR hook
+
+Details: [docs/FILES.md](docs/FILES.md).
+
+#### Server
+- **PDF** through unpdf (PDF.js) in a worker thread with a deadline and heap limit; pages kept apart (form feeds), so
+  the model sees `[page n]` and knowledge passages know their page. Password-protected, damaged, slow and text-less
+  PDFs are reported, never fatal.
+- **DOCX, XLSX, PPTX** with a built-in ZIP reader (limits against ZIP bombs) and entity-safe XML reading: Word
+  headings and Excel sheet names become sections, slides become pages, Excel dates become `YYYY-MM-DD`.
+- **Content check:** the first bytes must match the claimed type, otherwise `415 type_mismatch` and nothing is stored.
+- **Reading status on every attachment** (`AttachmentRef.reading`: read / not_read / failed, reason, pages,
+  truncation). Migration `008_attachment_reading.sql`.
+- **Per-project limits:** `attachments.maxChars` (default 20,000), `attachments.pdf.maxPages`, `attachments.pdf.timeoutMs`.
+- **OCR hook** (off by default): `attachments.ocr` sends images to an HTTP service; `location: "local" | "remote"` is
+  required and recorded on each reading.
+- **Knowledge from a file:** `POST …/documents` accepts `attachmentId` (only the uploader's own attachment).
+- New dependency: `unpdf` 3.0.0 (MIT).
+
+#### Client and React
+- `AttachmentRef.reading`, `AttachmentReading`, `ReadingReason` in the protocol.
+- Attachment chips show how each file was read (en/ko); a mismatched file shows a clear refusal.
+- `ChatClient.addDocument({ attachmentId })`.
+
+#### Review
+- Local review section `#files` (project `review-files`) and the e2e "files UI" test; the FAKE upstream has `/ocr`.
+
+## [2.5.0] — 2026-12-09
+
+### Knowledge evidence, context budget, citation check and evaluation set
+
+Details: [docs/RAG.md](docs/RAG.md).
+
+#### Server
+- **Migration `007_rag_evidence.sql`:**
+  - `documents.body` (the text as ingested, for reindexing) and `documents.effective_at`;
+  - `chunks.section`, `chunks.page` and `chunks.heading`; keyword search now also covers the title and section.
+- **Passages know where they are:** section (nearest heading and its parent) and page (form feeds). A passage never
+  spans two.
+- **Full evidence for the model:** the model gets whole passages with title, location and effective date. People
+  still get a 400-character preview. Upstream search services may return `text`, `page`, `section` and
+  `effectiveAt` (`rag.map`).
+- **Context budget per project** (`context.window`, `answerTokens`, `evidenceTokens`): evidence best-first, then
+  attachments, then history newest-first. Cut parts are marked; citations match exactly what the model got. A message
+  that cannot fit at all fails with the error code `input_too_large`.
+- **Follow-up retrieval:** short or referring follow-ups are searched with the previous question
+  (`retrieval.followUpQuery`, default on).
+- **Instructions:** use only citation numbers that appear in the context; say when sources disagree and prefer the
+  most recent effective date; an explicit "nothing found" note when the search found nothing.
+- **Keyword search** ignores common English function words.
+- **Citation check:** unknown numbers in an answer are logged (numbers only).
+- **`chatbot-server reindex --project --tenant`:** rebuilds documents from their stored text, each in its own
+  transaction; failures are isolated and reported by code.
+- `POST …/documents` accepts `effectiveAt` (YYYY-MM-DD; `400 invalid_effective_at`).
+- Mock provider, development fault `[badcite]`: the answer cites a number that was not given.
+
+#### Client and React
+- `Citation.location { page?, section? }` and `Citation.effectiveAt`; `checkCitations()` and `citationMarkers()` in
+  the protocol.
+- Citation markers in answers: known ones show the source title; unknown ones show as `[n?]` with a note.
+- The source list shows page, section and effective date.
+- `ChatClient.addDocument({ effectiveAt })`.
+
+#### Evaluation
+- `packages/server/eval/rag`: a fictional corpus with 20 development and 16 held-out questions (English and Korean;
+  answerable, unanswerable, permission, conflict and follow-up questions).
+- `npm run eval:rag` with a mock or real local embedder, and optionally real local answers.
+- `rag-eval.test.ts` keeps the measured baseline and zero leaks in every test run.
+
+#### Review
+- Local review section `#rag`: locations, citation check, unknown citation, follow-up and permission filtering.
+- The isolation and revocation checks now count only the document under test. An unrelated readable document that
+  matched by chance (the mock embedder hashes words into 256 slots) failed one memory-mode run. The permission rule
+  checked is unchanged.
+
+## [2.4.0] — 2026-12-09
+
+### Chat UI: Markdown, branches, conversation list, layouts and themes
+
+#### Server
+- **Migration `006_conversation_branches.sql`:** `conversations` gains `branched_from_conversation_id`,
+  `branched_from_message_id` and `branch_kind` (`edit` or `regenerate`), all set or all empty. No existing row
+  changes.
+- **`GET …/conversations?q=&limit=`:** search over titles and message text (case-insensitive, at most 200
+  characters), `limit` 1–200 (default 50).
+- **`GET …/conversations/:cid`** and **`PATCH …/conversations/:cid`** `{ title }` (rename, 1–120 characters, control
+  characters removed; renaming does not count as activity for retention).
+- **`POST …/conversations/:cid/branch`:** editing a sent message or asking for a new answer creates a **new**
+  conversation with copies of the messages before the chosen user message. The original never changes. Waiting
+  messages in the original need an explicit `sourcePending: "keep" | "cancel"`, otherwise `409 source_has_pending`.
+  Idempotent with `clientRequestId`.
+- The mock provider answers a Markdown sample when asked for "markdown" (or "마크다운").
+
+#### Client and React
+- **Safe Markdown** written for this module (no HTML is ever rendered, no `dangerouslySetInnerHTML`): headings,
+  emphasis, strikethrough, inline code, fenced code blocks (also while still streaming), tables, lists, quotes and
+  links. Only `http(s)` and `mailto` links open, in a new tab with `noopener noreferrer`. Images are **blocked** and
+  shown as a link-free placeholder unless the host passes `allowImage`.
+- **Copy** buttons for an answer and for each code block, with "Copied" / "Copy failed" feedback.
+- **Edit** a sent message and **Regenerate** an answer; both branch (see above). A banner links back to the original.
+- **Conversation list** with search and rename (`conversationList` prop, `useConversations`, `ConversationList`).
+- **Layouts:** `layout="inline" | "fullpage" | "sidebar"`, plus the floating `ChatWidget`, which fills the screen on
+  phones (narrower than 480 px).
+- **Themes:** `theme.mode` `light | dark | auto` and `theme.tokens`, applied as scoped `--thcb-*` CSS variables on
+  `.thcb-root`; nothing leaks into the host page.
+- **Replaceable parts:** `components={{ Markdown, CodeBlock, Sources, EmptyState }}` and `logo`.
+- **Accessibility:** visible keyboard focus, `prefers-reduced-motion`, Korean IME-safe Enter in every editor, en/ko
+  strings for everything new.
+- `embed` (HTML script tag) accepts `theme`, `layout`, `conversationList`, `messageControls` and `allowImage`.
+
+#### Behaviour changes callers can see
+- The text of each message is now inside an element with `data-testid="chatbot-message-text"`. Tests that read a
+  whole message bubble's text now also see the new button labels (Edit, Copy).
+- `GET …/conversations` without `q` behaves as before (newest first, now at most 50 unless `limit` is given).
+
 ## [2.3.0] — 2026-12-08
 
 ### Conversation data lifecycle

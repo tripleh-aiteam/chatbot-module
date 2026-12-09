@@ -11,7 +11,7 @@ import type { DocumentInfo, DocumentVisibility } from "@triple-h/chatbot/protoco
 import { canIngest, canManage, canPublish, canRead, namespaceOf, readerOf, type StoredVisibility } from "../auth/permissions.js";
 import type { Principal } from "../auth/types.js";
 import type { ProjectConfig } from "../projects.js";
-import { chunkText, EmbedderRegistry } from "./index.js";
+import { chunkDocument, EmbedderRegistry, embeddingText, ISO_DATE } from "./index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredDocument, WriteTarget } from "./types.js";
 
 export class KnowledgeError extends Error {
@@ -52,11 +52,52 @@ export class KnowledgeService {
 
   /** Fixtures and operator tools: write with an explicit target and ACL (no principal). */
   async ingestAs(project: ProjectConfig, target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null) {
-    const pieces = chunkText(`${doc.title}\n\n${doc.text}`);
+    if (doc.effectiveAt !== undefined && !validDate(doc.effectiveAt)) throw new KnowledgeError(400, "invalid_effective_at", "effectiveAt must be a date like 2026-01-31.");
+    const pieces = chunkDocument(doc.text);
     if (!pieces.length) throw new KnowledgeError(400, "invalid_document", "The document has no text.");
     const embedder = this.embedders.for(project);
-    const vectors = await embedder.embed(pieces);
+    // embedding happens before the store is touched: a failure leaves the stored document exactly as it was
+    const vectors = await embedder.embed(pieces.map((p) => embeddingText(doc.title, p)));
+    if (vectors.length !== pieces.length) throw new Error(`the embedder returned ${vectors.length} vectors for ${pieces.length} passages`);
     return this.store.upsertDocument(target, doc, access, pieces, vectors, embedder.id);
+  }
+
+  /**
+   * Operator reindexing (2.5), for example after changing the embedding model or the chunking. Each document is rebuilt
+   * from its stored text in its own transaction, keeping its owner, namespace and access; one failure never stops or
+   * damages the others. Documents ingested before 2.5 have no stored text and are reported as needing a new ingest.
+   * Search keeps working during a run: a document's old passages are replaced atomically.
+   */
+  async reindex(project: ProjectConfig, tenantId: string, opts: { batch?: number; onProgress?: (r: ReindexItem) => void } = {}): Promise<ReindexReport> {
+    const report: ReindexReport = { project: project.id, tenantId, reindexed: 0, needsIngest: [], failed: [] };
+    let after: string | null = null;
+    for (;;) {
+      const page = await this.store.listForReindex(tenantId, project.id, after, opts.batch ?? 50);
+      if (!page.length) break;
+      for (const d of page) {
+        after = d.id;
+        let item: ReindexItem;
+        try {
+          const body = d.hasBody ? await this.store.readBody(d.id) : null;
+          if (!body) {
+            item = { documentId: d.id, sourceId: d.sourceId, result: "needs_ingest" };
+            report.needsIngest.push(d.sourceId);
+          } else {
+            const target: WriteTarget = { tenantId: d.tenantId, projectId: d.projectId, namespace: d.namespace, ownerSubject: d.ownerSubject };
+            await this.ingestAs(project, target, { sourceId: d.sourceId, title: body.title, text: body.text, url: body.url, effectiveAt: body.effectiveAt }, null);
+            item = { documentId: d.id, sourceId: d.sourceId, result: "reindexed" };
+            report.reindexed++;
+          }
+        } catch (e) {
+          // the error code only: messages from model services can echo input text
+          const code = e instanceof KnowledgeError ? e.code : (e as { code?: string }).code ?? "reindex_failed";
+          item = { documentId: d.id, sourceId: d.sourceId, result: "failed", code };
+          report.failed.push({ sourceId: d.sourceId, code });
+        }
+        opts.onProgress?.(item);
+      }
+    }
+    return report;
   }
 
   async list(project: ProjectConfig, p: Principal, limit = 100): Promise<DocumentInfo[]> {
@@ -127,6 +168,28 @@ export class KnowledgeService {
       updatedAt: d.updatedAt,
     };
   }
+}
+
+export interface ReindexItem {
+  documentId: string;
+  sourceId: string;
+  result: "reindexed" | "needs_ingest" | "failed";
+  code?: string;
+}
+
+export interface ReindexReport {
+  project: string;
+  tenantId: string;
+  reindexed: number;
+  needsIngest: string[];
+  failed: { sourceId: string; code: string }[];
+}
+
+/** A real calendar date written as YYYY-MM-DD. */
+export function validDate(v: unknown): v is string {
+  if (typeof v !== "string" || !ISO_DATE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
 const PRIVATE: AccessUpdate = { visibility: "private", grantUsers: [], grantGroups: [] };

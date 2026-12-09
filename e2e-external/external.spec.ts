@@ -32,6 +32,8 @@ test.describe(`${label} app (installed @triple-h/chatbot/react)`, () => {
     await expect(panel.getByTestId("chatbot-panel")).toBeVisible();
     await expect(panel.getByText("Panel (custom theme)")).toBeVisible();
     await expect(panel.getByText("Hello from the external demo.")).toBeVisible(); // project greeting from the installed server
+    // the project offers voice but this host did not turn it on: no microphone button (2.9)
+    await expect(panel.getByTestId("chatbot-mic")).toHaveCount(0);
 
     // custom theme applied: primary colour, radius and font
     const send = panel.getByTestId("chatbot-send");
@@ -71,7 +73,7 @@ test.describe(`${label} app (installed @triple-h/chatbot/react)`, () => {
     await expect(panel.getByTestId("chatbot-turn-assistant")).toHaveCount(3, { timeout: 20_000 });
     await expect(panel.getByTestId("chatbot-turn-assistant").nth(2)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
     await expect(panel.getByTestId("chatbot-queued-item")).toHaveCount(0);
-    const users = await panel.getByTestId("chatbot-turn-user").allInnerTexts();
+    const users = await panel.getByTestId("chatbot-turn-user").getByTestId("chatbot-message-text").allInnerTexts();
     expect(users.map((u) => u.split("\n")[0])).toEqual(["Give me a long answer about the kettle", "Second question: are repairs free?", "Third question: thanks"]);
 
     // the conversation is server-side: a reload shows the same turns
@@ -142,6 +144,8 @@ test.describe("plain HTML page (distributed embed artifact)", () => {
     await launcher.click();
     const panel = page.getByTestId("chatbot-panel");
     await expect(panel).toBeVisible();
+    // this host turned voice on (voice: true) and the project offers it: the microphone button is inside the Shadow DOM (2.9)
+    await expect(panel.getByTestId("chatbot-mic")).toBeVisible();
 
     const input = panel.getByTestId("chatbot-input");
     // host rules ("input { font-size: 40px !important; color: magenta !important }", body font and uppercase)

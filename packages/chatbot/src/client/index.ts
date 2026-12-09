@@ -9,12 +9,17 @@ import {
   SSEParser,
   USER_HEADER,
   sanitizeAction,
+  type ActionCheck,
+  type ActionRunResult,
+  type AppInfo,
   type AttachmentRef,
   type ChatAction,
   type ChatRequest,
   type ChatResponse,
   type Citation,
   type Conversation,
+  type ConversationBranchRequest,
+  type ConversationBranchResponse,
   type ConversationDeleteResponse,
   type ConversationEvent,
   type ConversationExport,
@@ -23,6 +28,7 @@ import {
   type DocumentVisibility,
   type ErrorBody,
   type Identity,
+  type UsageReport,
   type HealthResponse,
   type Message,
   type ProjectInfo,
@@ -30,6 +36,7 @@ import {
   type QueueSnapshot,
   type StreamEvent,
   type SubmitResponse,
+  type TranscriptionResult,
 } from "../protocol/index.js";
 
 export * from "../protocol/index.js";
@@ -165,8 +172,38 @@ export class ChatClient {
     return this.json(this.projectPath());
   }
 
-  listConversations(): Promise<Conversation[]> {
-    return this.json<{ conversations: Conversation[] }>(this.projectPath("/conversations")).then((r) => r.conversations);
+  /**
+   * The caller's conversations, most recently active first. `query` keeps those whose title or message text contains
+   * it (any case; at most 200 characters). `limit` 1-200 (default 50).
+   */
+  listConversations(opts: { query?: string; limit?: number } = {}): Promise<Conversation[]> {
+    const qs = new URLSearchParams();
+    if (opts.query?.trim()) qs.set("q", opts.query.trim());
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return this.json<{ conversations: Conversation[] }>(this.projectPath(`/conversations${suffix}`)).then((r) => r.conversations);
+  }
+
+  /** One of your conversations (title, branch origin). 404 when it is not yours or does not exist. */
+  getConversation(conversationId: string): Promise<Conversation> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}`));
+  }
+
+  /** Rename one of your conversations (1-120 characters; control characters become spaces). */
+  renameConversation(conversationId: string, title: string): Promise<Conversation> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}`), { method: "PATCH", body: JSON.stringify({ title }) });
+  }
+
+  /**
+   * Start a new branch from one of your messages (edit it, or ask for a new answer). The original conversation is not
+   * changed. If it still has waiting messages, pass `sourcePending` ("keep" or "cancel"); otherwise the server answers
+   * 409 `source_has_pending`. Send the edited (or same) text to the returned conversation afterwards.
+   */
+  branchConversation(conversationId: string, request: ConversationBranchRequest): Promise<ConversationBranchResponse> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}/branch`), {
+      method: "POST",
+      body: JSON.stringify({ clientRequestId: newId(), ...request }),
+    });
   }
 
   /** With clientRequestId, retrying the same request returns the same conversation (no duplicates). */
@@ -406,6 +443,58 @@ export class ChatClient {
     return this.json(this.projectPath("/me"));
   }
 
+  /** The caller's own token use today (UTC) and the daily budget that applies, if any (2.7). */
+  myUsage(): Promise<UsageReport> {
+    return this.json(this.projectPath("/me/usage"));
+  }
+
+  /** The host application's pages and tools that this user may use (2.8; empty lists for projects without `app`). */
+  appInfo(language: "en" | "ko" = "en"): Promise<AppInfo> {
+    return this.json(this.projectPath(`/app?lang=${language}`));
+  }
+
+  /**
+   * Re-check an offered action for this user now (2.8). Resolves with the action as it may run (labels and validated
+   * parameters from the server); rejects with ChatbotError 403 `action_not_allowed` when it is no longer allowed.
+   */
+  checkAction(conversationId: string, messageId: string, index: number, language: "en" | "ko" = "en"): Promise<ActionCheck> {
+    return this.json(this.actionPath(conversationId, messageId, index, "check", language), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  }
+
+  /** Run a SERVER tool once (2.8). `confirmed` must be true for tools that ask for confirmation. Never repeats a run. */
+  runAction(conversationId: string, messageId: string, index: number, opts: { confirmed?: boolean } = {}): Promise<ActionRunResult> {
+    return this.json(this.actionPath(conversationId, messageId, index, "run"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: opts.confirmed === true }) });
+  }
+
+  /**
+   * Turn a recording into text for the user to REVIEW (2.9). Works without any browser recording API: pass a Blob or
+   * raw bytes with their content type (audio/webm, audio/ogg, audio/mp4 or audio/wav). Nothing is sent as a chat
+   * message. Never retried automatically, not even after a 401: a refused or uncertain request is reported, and the
+   * caller decides whether to try again. Pass `signal` to cancel (the server then stops waiting for the service).
+   */
+  async transcribe(
+    audio: Blob | ArrayBuffer | Uint8Array,
+    opts: { contentType: string; language?: "en" | "ko" | "auto"; durationMs?: number; signal?: AbortSignal },
+  ): Promise<TranscriptionResult> {
+    const q = opts.language && opts.language !== "auto" ? `?language=${opts.language}` : "";
+    const headers = await this.headers({ "content-type": opts.contentType, ...(opts.durationMs !== undefined ? { "x-audio-duration-ms": String(Math.round(opts.durationMs)) } : {}) });
+    const body = audio instanceof Uint8Array ? new Uint8Array(audio) : audio;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(this.projectPath(`/transcriptions${q}`), { method: "POST", headers, body: body as RequestInit["body"], signal: opts.signal });
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") throw e;
+      throw new ChatbotError(`Could not reach the chatbot backend: ${(e as Error).message}`, "network", undefined, false);
+    }
+    if (!res.ok) throw await toError(res);
+    return (await res.json()) as TranscriptionResult;
+  }
+
+  private actionPath(conversationId: string, messageId: string, index: number, op: "check" | "run", language: "en" | "ko" = "en"): string {
+    const e = encodeURIComponent;
+    return this.projectPath(`/conversations/${e(conversationId)}/messages/${e(messageId)}/actions/${index}/${op}${op === "check" ? `?lang=${language}` : ""}`);
+  }
+
   /** Knowledge the caller may read (built-in store). */
   listDocuments(): Promise<DocumentInfo[]> {
     return this.json<{ documents: DocumentInfo[] }>(this.projectPath("/documents")).then((r) => r.documents);
@@ -416,8 +505,17 @@ export class ChatClient {
     return this.json(this.projectPath(`/documents/${encodeURIComponent(id)}`));
   }
 
-  /** Add or replace one of YOUR documents. New documents are private unless you ask (and may) share them. */
-  addDocument(doc: { sourceId?: string; title: string; text: string; url?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] }): Promise<DocumentInfo> {
+  /**
+   * Add or replace one of YOUR documents. New documents are private unless you ask (and may) share them.
+   * Give `text`, or (2.6) `attachmentId` of a file you uploaded: the server reads the file again (PDF pages, DOCX
+   * headings, sheets, slides) and the title defaults to the file name.
+   */
+  addDocument(
+    doc: { sourceId?: string; url?: string; effectiveAt?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] } & (
+      | { title: string; text: string; attachmentId?: never }
+      | { title?: string; attachmentId: string; text?: never }
+    ),
+  ): Promise<DocumentInfo> {
     return this.json(this.projectPath("/documents"), { method: "POST", body: JSON.stringify(doc) });
   }
 

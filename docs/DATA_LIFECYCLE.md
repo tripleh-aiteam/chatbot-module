@@ -26,6 +26,8 @@ Contents: [1. Data inventory](#1-data-inventory) · [2. Export](#2-export) · [3
 | Deletion ledger (ids, times, reason, owner hash) | `conversation_deletions` | operations | written; holds no content |
 | File clean-up jobs (storage key, attempts, error code) | `cleanup_jobs` | operations | written; holds no content |
 | Retention activations and run records (counts) | `retention_activations`, `retention_runs` | operations | unchanged |
+| Server tool runs: who, status, the application's short reply, error code, times (2.8; no parameters) | `action_runs` | conversation (by message) | deleted with the message; **not** in the export yet |
+| Daily token counts per user, provider and model (2.7; no text) | `usage_daily` | operations (budgets) | unchanged: counts stay until an operator removes old days |
 
 Rules that follow from the table:
 
@@ -36,6 +38,9 @@ Rules that follow from the table:
 - **Independently retained** data is knowledge documents, and uploads that were never linked to a message. Uploads
   have their own expiry ([5.4](#54-unlinked-uploads)). Knowledge documents are kept even when an answer in the deleted
   conversation cited them.
+- **Token counts** (`usage_daily`, 2.7) hold the user's subject, the day, the provider and the numbers, never text.
+  They are not removed by conversation deletion or retention. An operator can delete old days with SQL
+  (`DELETE FROM usage_daily WHERE day < …`); user-level deletion of them is part of Stage G.
 - Memory mode (`CHATBOT_STORAGE=memory`) keeps the same structures in process memory. Everything there is lost on
   restart anyway.
 
@@ -200,6 +205,9 @@ their own; they go with the last conversation that links them.
 | Database and file **backups** | **No.** Backups keep what existed when they were taken. Use §7 when restoring. Expire backups by your own backup policy. |
 | **Model providers** (cloud or self-hosted) | **No.** Text sent to a provider while answering is governed by that provider's retention and your agreement with it. Stopping an answer does not recall what was already sent. |
 | Exported files | **No.** An export is a copy under the user's control. |
+| **Voice recordings** (2.9) | **Nothing to delete:** a recording is held in server memory for one request and never stored, logged or attached. |
+| **Transcripts before Send** (2.9) | **Not stored.** Once the user presses Send the text is an ordinary message, covered by everything above. |
+| **Transcription services** | **No.** Audio sent to a Whisper-compatible service is governed by that service's own retention. Cancelling does not recall what it already received. |
 
 ## 7. Restore without resurrection
 

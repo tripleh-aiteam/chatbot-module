@@ -1,9 +1,206 @@
 # Migration guide
 
+- [2.8 -> 2.9: voice, and the 2.8.1 tool fixes](#28---29-voice-and-the-281-tool-fixes)
+- [2.7 -> 2.8: application pages and actions](#27---28-application-pages-and-actions)
+- [2.6 -> 2.7: providers, fallback and budgets](#26---27-providers-fallback-and-budgets)
+- [2.5 -> 2.6: reading files](#25---26-reading-files)
+- [2.4 -> 2.5: knowledge evidence, budget and citations](#24---25-knowledge-evidence-budget-and-citations)
+- [2.3 -> 2.4: Markdown, branches, conversation list, layouts](#23---24-markdown-branches-conversation-list-layouts)
 - [2.2 -> 2.3: conversation export, deletion and retention](#22---23-conversation-export-deletion-and-retention)
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.8 -> 2.9: voice, and the 2.8.1 tool fixes
+
+Semantics: [docs/VOICE.md](docs/VOICE.md); tool fixes in [docs/ACTIONS.md](docs/ACTIONS.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package. It adds no dependency.
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `011_voice_usage.sql` adds the column
+   `usage_daily.audio_ms` (default 0).
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.9.0. Do this only if you want voice; older clients keep working.
+
+### Behaviour changes callers can see
+
+- **Voice is off** unless a project adds `voice` and the host turns it on. Projects without `voice` do not change.
+- **New route:** `POST …/transcriptions`. New `features.voice` and `usage.user.audioSeconds`. New CORS request
+  header `x-audio-duration-ms`.
+- **Exact comparisons:** usage totals now carry `audioMs` (server) and `audioSeconds` (`GET …/me/usage`). Update any
+  test that compares those objects exactly.
+- **Tool calling (2.8.1):**
+  - `anthropic` and `gemini` providers now receive the project's tools;
+  - mark a provider entry `"tools": false` if its model cannot use them;
+  - `GET …/app` adds `toolCalling`;
+  - tool schemas and the application block now count in the context budget, so a prompt near the window may keep
+    slightly less history or evidence than in 2.8.0.
+- **Export:** `recordedActions[].outcome` (2.8.1) records tool outcomes.
+- **New subpath:** `@triple-h/chatbot/voice`, with the recorder and speech interfaces. It has no React and no
+  server code.
+
+## 2.7 -> 2.8: application pages and actions
+
+Semantics: [docs/ACTIONS.md](docs/ACTIONS.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package. It adds no dependency.
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `010_action_runs.sql` adds the table `action_runs`.
+   Its rows are deleted with their message.
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.8.0, to get the re-check, the confirmation dialog and server
+   tools.
+
+### Behaviour changes callers can see
+
+- **Nothing changes for a project without an `app` block.**
+- **With `app`:**
+  - the model is given tools;
+  - offered buttons are limited to the user's pages and tools;
+  - `navigate` to an outside address is refused.
+- **A 2.7 panel against a 2.8 server:**
+  - page buttons work as before;
+  - a server tool's button goes to the host's `onAction`, where it does nothing unless the host handles it. Update
+    the panel.
+- **New routes:** `GET …/app`, `POST …/actions/:index/check` and `POST …/actions/:index/run`.
+- **New error codes:**
+  - `action_not_allowed`, `action_not_found`, `invalid_action`, `not_a_server_tool` and
+    `confirmation_required`;
+  - run results: `tool_refused`, `tool_failed_<status>`, `tool_outcome_unknown`, `tool_unreachable` and
+    `tool_started`.
+
+## 2.6 -> 2.7: providers, fallback and budgets
+
+Semantics: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package. It adds no dependency.
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `009_providers_usage.sql` adds:
+   - an empty column, `messages.answered_by`;
+   - a table, `usage_daily`.
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.7.0 to get `myUsage()` and the "backup model" note. Older clients
+   ignore `answeredBy`.
+
+### Behaviour changes callers can see
+
+- **Nothing changes for a project that adds no new settings.**
+  - One provider, no retries, no budget.
+  - The two default deadlines are the only new limits. The first piece of text must arrive within 120 s, then no
+    pause may be longer than 60 s.
+  - A local model that needs longer must set `timeouts` on its provider.
+- **New errors:**
+  - `upstream_first_token_timeout` and `upstream_idle_timeout`;
+  - `no_eligible_provider`;
+  - `429 budget_exceeded`, only when a `budget` is set.
+- **New fields and routes:**
+  - `Message.answeredBy` on new assistant messages.
+  - The route `GET …/me/usage`.
+- **Token use is now counted** for every answer in `usage_daily` (numbers only), whether or not a budget is set.
+- **Base URLs of models** may now be `"env:NAME"` references.
+
+## 2.5 -> 2.6: reading files
+
+Semantics: [docs/FILES.md](docs/FILES.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package (it adds the `unpdf` dependency).
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration
+   `008_attachment_reading.sql` adds one empty column, `attachments.reading`.
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.6.0 to see reading status on attachment chips. Older clients ignore
+   the new field.
+
+### Behaviour changes callers can see
+
+- **More types are accepted by default:**
+  - `allowedTypes` now defaults to adding DOCX, XLSX and PPTX.
+  - A project that lists `allowedTypes` itself is unchanged.
+- **PDFs and Office files are now read** and given to the model (up to `attachments.maxChars`, default 20,000
+  characters as before). Before 2.6 they were stored but not read.
+- **Uploads whose bytes do not match their type are refused:** `415 type_mismatch`, and nothing is stored. Before 2.6
+  they were stored.
+- **Images are still not read** unless the project configures `attachments.ocr`. Each image is then marked
+  `not_read` / `ocr_not_configured`.
+- **New fields and options:**
+  - `AttachmentRef.reading` appears on new uploads.
+  - `POST …/documents` accepts `attachmentId`.
+  - New errors: `404 attachment_not_found`, `422 attachment_not_readable`.
+
+## 2.4 -> 2.5: knowledge evidence, budget and citations
+
+Semantics: [docs/RAG.md](docs/RAG.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration `007_rag_evidence.sql`:
+   - adds `documents.body` and `documents.effective_at`, and `chunks.section`, `chunks.page` and `chunks.heading`;
+   - rebuilds the generated keyword column `chunks.tsv` and its index (the expression now includes the heading).
+   - Existing passages keep their text; their new columns stay empty.
+3. **Start the API.**
+4. **Optional, recommended:** ingest your documents again so that passages get sections, pages and stored text.
+   - Documents ingested before 2.5 have no stored text, so `chatbot-server reindex` lists them as `needs_ingest`.
+   - After one new ingest, `reindex` can rebuild them whenever the embedding model changes.
+5. **Update the clients** to `@triple-h/chatbot` 2.5.0 to see citation marks and source locations. Older clients ignore
+   the new fields.
+
+### Behaviour changes callers can see
+
+- **The model gets more context than before:**
+  - Passages are no longer cut to the 400-character preview.
+  - Each model call is fitted to `context.window` (default 8,192 tokens). A model with a smaller window needs
+    `context.window` set.
+  - With long conversations, older turns are now left out instead of being sent and cut off by the model service.
+- **Citations are limited to what fitted.** When a passage does not fit the budget, it is neither sent nor shown, so
+  an answer can show fewer sources than `topK`.
+- **Follow-ups search differently.** A short or referring follow-up is searched with the previous question. Set
+  `retrieval.followUpQuery: false` to keep 2.4 behaviour.
+- **Keyword search** ignores common English function words.
+- **New errors and options:**
+  - Error code `input_too_large` on the answer when a message cannot fit the window at all.
+  - `rag.kind: "http"` services may return `text`, `page`, `section` and `effectiveAt`; map them with `rag.map`.
+
+## 2.3 -> 2.4: Markdown, branches, conversation list, layouts
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration
+   `006_conversation_branches.sql` adds three empty columns to `conversations` and a check that they are set together.
+   No existing row is changed.
+3. **Start the API.** It refuses to start while a migration is pending.
+4. **Update the clients** to `@triple-h/chatbot` 2.4.0. A 2.3 client keeps working against a 2.4 server; it just does
+   not show the new controls.
+
+### Behaviour changes callers can see
+
+- Answers render as Markdown. Raw HTML in an answer is shown as text, never run. External images stay blocked unless
+  the host passes `allowImage` (a function that approves each URL).
+- Each message's text is inside `data-testid="chatbot-message-text"`. If your tests read the whole bubble, read this
+  element instead: the bubble now also holds the Edit and Copy buttons.
+- `GET …/conversations` returns at most 50 conversations unless `limit` (1–200) is given.
+- Editing a sent message or pressing Regenerate opens a **new** conversation (a branch). The original stays as it was.
+  To keep 2.3 behaviour (no edit or regenerate on sent messages), pass `messageControls={false}`.
+
+### New options
+
+| Option | Where | Default |
+|---|---|---|
+| `layout` | `ChatPanel`, embed | `"inline"` |
+| `conversationList` | `ChatPanel`, embed | `true`: a column in `fullpage`, a drawer (☰) in the other layouts |
+| `messageControls` | `ChatPanel`, embed | `true` |
+| `theme.mode`, `theme.tokens` | `ChatPanel`, `ChatWidget`, embed | `"light"`, built-in tokens |
+| `components`, `logo` | `ChatPanel` | built-in parts |
+| `allowImage` | `ChatPanel`, embed | images blocked |
 
 ## 2.2 -> 2.3: conversation export, deletion and retention
 

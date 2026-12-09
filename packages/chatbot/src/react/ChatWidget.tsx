@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { ChatPanel, type ChatPanelProps } from "./ChatPanel.js";
+import { SCOPED_CSS } from "./theme.js";
 
 export interface ChatWidgetProps extends ChatPanelProps {
   /** Corner of the launcher button (default bottom-right). */
@@ -15,18 +16,25 @@ export interface ChatWidgetProps extends ChatPanelProps {
 export function ChatWidget({ position = "bottom-right", defaultOpen = false, width = 400, height = 600, launcherLabel, ...panel }: ChatWidgetProps) {
   const [open, setOpen] = useState(defaultOpen);
   const side: CSSProperties = position === "bottom-left" ? { left: 20 } : { right: 20 };
-  const primary = panel.theme?.primaryColor ?? "#2F6FEB";
-  const label = launcherLabel ?? (panel.language === "ko" ? "챗봇 열기" : "Open chat");
+  const primary = panel.theme?.primaryColor ?? panel.theme?.tokens?.primary ?? "#2F6FEB";
+  const ko = panel.language === "ko";
+  const label = launcherLabel ?? (ko ? "챗봇 열기" : "Open chat");
+  // on narrow screens (<= 480px) the open panel fills the screen (see SCOPED_CSS .thcb-widget)
   return (
-    <div style={{ position: "fixed", bottom: 20, zIndex: 2147483000, ...side }}>
+    <div className="thcb-widget" data-open={open} style={{ position: "fixed", bottom: 20, zIndex: 2147483000, ...side }}>
+      {open && <style>{SCOPED_CSS}</style>}
       {open && (
         <ChatPanel
           {...panel}
-          style={{ width: `min(${width}px, calc(100vw - 40px))`, height: `min(${height}px, calc(100vh - 100px))`, marginBottom: 12, boxShadow: "0 8px 30px rgba(0,0,0,.12)", ...panel.style }}
+          className={["thcb-widget-panel", panel.className].filter(Boolean).join(" ")}
+          style={{ ["--thcb-w" as string]: `${width}px`, ["--thcb-h" as string]: `${height}px`, boxShadow: "var(--thcb-shadow)", ...panel.style }}
           headerExtra={
-            <button type="button" data-testid="chatbot-close" aria-label="Close" onClick={() => setOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 18 }}>
-              ×
-            </button>
+            <>
+              {panel.headerExtra}
+              <button type="button" data-testid="chatbot-close" aria-label={ko ? "닫기" : "Close"} onClick={() => setOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 18 }}>
+                ×
+              </button>
+            </>
           }
         />
       )}

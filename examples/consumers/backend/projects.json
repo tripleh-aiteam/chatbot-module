@@ -24,7 +24,8 @@
       "attachments": { "enabled": false },
       "knowledge": { "ingestRoles": ["admin"], "publishRoles": ["admin"] },
       "rateLimitPerMinute": 600,
-      "queue": { "maxPending": 10 }
+      "queue": { "maxPending": 10 },
+      "voice": { "transcription": { "kind": "mock", "delayMs": 50, "maxSeconds": 30 } }
     }
   ]
 }

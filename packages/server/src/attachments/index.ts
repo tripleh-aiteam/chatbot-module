@@ -4,6 +4,11 @@
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { AttachmentReading, ReadingReason } from "@triple-h/chatbot/protocol";
+import { docxText, pptxText, xlsxText, decodeXml } from "./office.js";
+import { OcrError, type OcrEngine } from "./ocr.js";
+import { isPdf, pdfText, PdfError, type PdfOptions } from "./pdf.js";
+import { isZip, openZip, ZipError } from "./zip.js";
 
 export interface AttachmentStorage {
   readonly kind: string;
@@ -44,19 +49,149 @@ export class LocalDiskAttachmentStorage implements AttachmentStorage {
   }
 }
 
-/** Content types the reference server can turn into text for the model. Others are stored but not read. */
+/** Content types read as plain text. */
 const TEXT_TYPES = new Set(["text/plain", "text/markdown", "text/csv", "application/json", "text/html"]);
-export const DEFAULT_ALLOWED_TYPES = [...TEXT_TYPES, "application/pdf", "image/png", "image/jpeg", "image/webp"];
+export const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+export const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+export const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+export const DEFAULT_ALLOWED_TYPES = [...TEXT_TYPES, "application/pdf", DOCX, XLSX, PPTX, ...IMAGE_TYPES];
+/** Default most characters kept from one attachment for the model (`attachments.maxChars`). */
 export const MAX_EXTRACTED_CHARS = 20_000;
 
+/** Plain-text reading (text types only). Kept for 2.x callers; the upload route uses readAttachment. */
 export function extractText(contentType: string, name: string, bytes: Buffer): string | undefined {
-  const type = contentType.split(";")[0].trim().toLowerCase();
+  const type = baseType(contentType);
   const textLike = TEXT_TYPES.has(type) || /\.(txt|md|csv|json)$/i.test(name);
   if (!textLike) return undefined;
   let text = bytes.toString("utf8");
-  if (type === "text/html") text = text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ");
+  if (type === "text/html") text = decodeHtml(text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " "));
   text = text.replace(/\u0000/g, "").replace(/\s+\n/g, "\n").trim();
   return text ? text.slice(0, MAX_EXTRACTED_CHARS) : undefined;
+}
+
+const baseType = (contentType: string) => contentType.split(";")[0].trim().toLowerCase();
+
+function decodeHtml(s: string): string {
+  return decodeXml(s.replace(/&nbsp;/g, " "));
+}
+
+// ----------------------------------------------------------------------------------------------------- content check
+
+export type FileKind = "text" | "pdf" | "docx" | "xlsx" | "pptx" | "image" | "other";
+
+export function kindOf(contentType: string, name: string): FileKind {
+  const t = baseType(contentType);
+  if (TEXT_TYPES.has(t) || (t === "application/octet-stream" && /\.(txt|md|csv|json)$/i.test(name))) return "text";
+  if (t === "application/pdf") return "pdf";
+  if (t === DOCX) return "docx";
+  if (t === XLSX) return "xlsx";
+  if (t === PPTX) return "pptx";
+  if (t.startsWith("image/")) return "image";
+  return "other";
+}
+
+function imageMatches(t: string, b: Uint8Array): boolean {
+  const at = (i: number, ...v: number[]) => v.every((x, k) => b[i + k] === x);
+  if (t === "image/png") return at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  if (t === "image/jpeg") return at(0, 0xff, 0xd8, 0xff);
+  if (t === "image/webp") return at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50);
+  if (t === "image/gif") return at(0, 0x47, 0x49, 0x46, 0x38);
+  return true; // other image types: not checked
+}
+
+/**
+ * Do the bytes look like the type the browser claimed? A mismatch is refused (415 type_mismatch) before anything is
+ * stored, so a renamed executable or archive is never kept as "a PDF". Returns a short reason, or null when it matches.
+ */
+export function contentMismatch(contentType: string, name: string, bytes: Uint8Array): string | null {
+  const kind = kindOf(contentType, name);
+  if (kind === "pdf") return isPdf(bytes) ? null : "the file does not start like a PDF";
+  if (kind === "docx" || kind === "xlsx" || kind === "pptx") return isZip(bytes) ? null : "the file is not an Office Open XML (ZIP) file";
+  if (kind === "image") return imageMatches(baseType(contentType), bytes) ? null : "the file does not match its image type";
+  if (kind === "text") {
+    const head = bytes.subarray(0, 8192);
+    if (head.includes(0)) return "the file contains binary data";
+    if (isZip(bytes) || isPdf(head)) return "the file is not plain text";
+  }
+  return null;
+}
+
+// --------------------------------------------------------------------------------------------------------- reading
+
+export interface ReadOptions {
+  /** Most characters kept (the rest is dropped and `reading.truncated` is true). */
+  maxChars: number;
+  ocr?: OcrEngine;
+  signal?: AbortSignal;
+  pdf?: Pick<PdfOptions, "timeoutMs" | "maxPages" | "maxHeapMb">;
+}
+
+export interface ReadResult {
+  /** Text for the model, pages separated by form feeds (\f). Undefined when nothing could be read. */
+  text?: string;
+  reading: AttachmentReading;
+}
+
+function finish(kind: FileKind, raw: string, maxChars: number, extra: Partial<AttachmentReading> = {}): ReadResult {
+  // trim spaces and newlines only: a leading form feed marks an empty first page and keeps page numbers right
+  const clean = raw.replace(/\u0000/g, "").replace(/[ \t]+\n/g, "\n").replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+  if (!clean.replace(/\f/g, "").trim()) return { reading: { status: "not_read", reason: "no_text", format: kind, ...extra } };
+  const truncated = clean.length > maxChars || !!extra.truncated;
+  const text = clean.length > maxChars ? clean.slice(0, maxChars) : clean;
+  return { text, reading: { status: "read", format: kind, chars: text.length, ...extra, ...(truncated ? { truncated: true } : {}) } };
+}
+
+/**
+ * Reads an uploaded file into text for the model. Never throws for a bad file: the result says what happened.
+ * Statuses: "read" (text available, maybe truncated), "not_read" (nothing to read, or no reader configured), "failed"
+ * (the file could not be read).
+ */
+export async function readAttachment(contentType: string, name: string, bytes: Buffer, opts: ReadOptions): Promise<ReadResult> {
+  const kind = kindOf(contentType, name);
+  try {
+    switch (kind) {
+      case "text": {
+        let text = bytes.toString("utf8");
+        if (baseType(contentType) === "text/html") text = decodeHtml(text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " "));
+        return finish(kind, text.replace(/\s+\n/g, "\n"), opts.maxChars);
+      }
+      case "pdf": {
+        const pdf = await pdfText(bytes, { ...opts.pdf, maxChars: opts.maxChars + 1 });
+        const pagesRead = pdf.pages.length;
+        const withText = pdf.pages.filter((p) => p.trim()).length;
+        const extra: Partial<AttachmentReading> = { pages: pdf.totalPages, ...(pagesRead < pdf.totalPages ? { truncated: true, pagesRead } : {}) };
+        if (pagesRead > 0 && withText === 0) return { reading: { status: "not_read", reason: "no_text", format: kind, ...extra } };
+        return finish(kind, pdf.pages.map((p) => p.trim()).join("\f"), opts.maxChars, extra);
+      }
+      case "docx":
+        return finish(kind, docxText(openZip(bytes)), opts.maxChars);
+      case "xlsx":
+        return finish(kind, xlsxText(openZip(bytes), opts.maxChars + 1), opts.maxChars);
+      case "pptx": {
+        const text = pptxText(openZip(bytes));
+        return finish(kind, text, opts.maxChars, { pages: text.split("\f").length });
+      }
+      case "image": {
+        if (!opts.ocr || !opts.ocr.accepts(baseType(contentType))) return { reading: { status: "not_read", reason: "ocr_not_configured", format: kind } };
+        const text = await opts.ocr.recognize(bytes, baseType(contentType), opts.signal);
+        return finish(kind, text, opts.maxChars, { ocr: opts.ocr.location });
+      }
+      default:
+        return { reading: { status: "not_read", reason: "unsupported_type", format: kind } };
+    }
+  } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    const reason: ReadingReason =
+      e instanceof PdfError || e instanceof ZipError
+        ? e.reason === "unsupported"
+          ? "unsupported_format"
+          : e.reason
+        : e instanceof OcrError
+          ? "ocr_failed"
+          : "corrupt";
+    return { reading: { status: "failed", reason, format: kind } };
+  }
 }
 
 /** Keep a display name safe and short (it is shown back to users; it is never used as a path). */

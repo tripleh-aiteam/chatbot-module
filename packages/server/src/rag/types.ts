@@ -9,6 +9,17 @@ export interface DocumentInput {
   title: string;
   text: string;
   url?: string;
+  /** The date from which this content applies, when the source states one (YYYY-MM-DD). Shown to the model. */
+  effectiveAt?: string;
+}
+
+/** One stored passage with where it sits in its document (2.5). */
+export interface ChunkPiece {
+  content: string;
+  /** Nearest heading above the passage ("Descaling" or "Kettle care › Descaling"). */
+  section?: string;
+  /** 1-based page, when the text marks pages (form feed). */
+  page?: number;
 }
 
 /** Where a write goes. The namespace comes from the verified principal (user:<sub>, connector:<id>, fixture:demo). */
@@ -33,6 +44,7 @@ export interface StoredDocument extends DocumentAcl {
   url?: string;
   chunks: number;
   updatedAt: string;
+  effectiveAt?: string;
 }
 
 export interface StoredChunk {
@@ -42,6 +54,9 @@ export interface StoredChunk {
   url?: string;
   content: string;
   score: number;
+  section?: string;
+  page?: number;
+  effectiveAt?: string;
 }
 
 /**
@@ -57,7 +72,7 @@ export interface KnowledgeStore {
     target: WriteTarget,
     doc: DocumentInput,
     access: AccessUpdate | null,
-    chunks: string[],
+    chunks: ChunkPiece[],
     vectors: number[][],
     embeddingModel: string,
   ): Promise<{ documentId: string; chunks: number; created: boolean }>;
@@ -73,12 +88,24 @@ export interface KnowledgeStore {
   readableDocumentIds(reader: Reader, ids: string[]): Promise<Set<string>>;
   setAccess(tenantId: string, projectId: string, id: string, access: AccessUpdate): Promise<void>;
   deleteDocument(tenantId: string, projectId: string, id: string): Promise<boolean>;
+  /** Operator reindexing (no reader): every document of a project, in a stable order. */
+  listForReindex(tenantId: string, projectId: string, after: string | null, limit: number): Promise<(StoredDocument & { hasBody: boolean })[]>;
+  /** The full text as ingested (2.5+); null for documents ingested before 2.5, which must be ingested again. */
+  readBody(id: string): Promise<{ title: string; text: string; url?: string; effectiveAt?: string } | null>;
+}
+
+/**
+ * A retrieved passage. `text` is the FULL passage for the model; `citation.snippet` is only a short preview for people.
+ */
+export interface Evidence {
+  citation: Citation;
+  text: string;
 }
 
 /** What the chat pipeline calls: built-in store or an adapter to the project's own search service. */
 export interface Retriever {
   readonly kind: string;
-  retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Citation[]>;
+  retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Evidence[]>;
 }
 
 /**

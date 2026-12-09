@@ -47,10 +47,13 @@ export async function testApp(
     projects?: ProjectConfig[];
     storage?: Storage;
     providerFor?: (p: ProjectConfig) => ChatProvider;
+    /** Builds each configured provider of the chain (2.7); the chain itself (fallbacks, cooldown) stays real. */
+    providerForConfig?: AppDeps["providerForConfig"];
     policy?: Partial<Pick<AppDeps["config"], "environment" | "allowDemoAuth">>;
     queue?: AppDeps["queue"];
     lifecycle?: AppDeps["lifecycle"];
     attachments?: (dir: string) => AppDeps["attachments"];
+    transcriberFor?: AppDeps["transcriberFor"];
   } = {},
 ) {
   const storage = opts.storage ?? createMemoryStorage();
@@ -61,6 +64,8 @@ export async function testApp(
     storage,
     attachments: opts.attachments ? opts.attachments(dir) : new LocalDiskAttachmentStorage(dir),
     providerFor: opts.providerFor,
+    providerForConfig: opts.providerForConfig,
+    transcriberFor: opts.transcriberFor,
     logger: false,
     queue: { tickMs: 50, ...opts.queue },
     lifecycle: { autoStart: false, ...opts.lifecycle },

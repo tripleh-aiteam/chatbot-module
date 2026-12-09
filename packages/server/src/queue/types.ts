@@ -6,7 +6,7 @@
  * claim, start, heartbeat/checkpoint and finish are separate short operations, and every write a worker makes after
  * claiming is FENCED by (runId, workerId, state = running). A worker that lost its run can never commit a result.
  */
-import type { ChatAction, Citation, QueueItem, QueuePauseReason, QueueSnapshot } from "@triple-h/chatbot/protocol";
+import type { AnsweredBy, ChatAction, Citation, QueueItem, QueuePauseReason, QueueSnapshot } from "@triple-h/chatbot/protocol";
 import type { Principal } from "../auth/types.js";
 import type { Owner, Provenance } from "../storage/types.js";
 
@@ -48,12 +48,13 @@ export interface Claim {
   principal: AuthSnapshot;
 }
 
-export type RunOutcome =
+export type RunOutcome = (
   | { state: "completed"; text: string; citations: Citation[]; provenance: Provenance; sourceRefs: string[]; actions?: ChatAction[] }
   | { state: "cancelled"; text: string; citations: Citation[]; provenance: Provenance; sourceRefs: string[] }
   | { state: "failed"; text: string; citations: Citation[]; provenance: Provenance; sourceRefs: string[]; error: { code: string; message: string }; providerStarted: boolean }
   /** The server shut down while answering: the partial text is kept; the conversation pauses for a decision. */
-  | { state: "interrupted"; text: string; citations: Citation[]; provenance: Provenance; sourceRefs: string[]; error: { code: string; message: string } };
+  | { state: "interrupted"; text: string; citations: Citation[]; provenance: Provenance; sourceRefs: string[]; error: { code: string; message: string } }
+) & { /** Which provider wrote the text (2.7). */ answeredBy?: AnsweredBy };
 
 export interface QueueLimits {
   /** Pending items per conversation (server-enforced). */

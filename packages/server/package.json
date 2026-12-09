@@ -1,6 +1,6 @@
 {
   "name": "@triple-h/chatbot-server",
-  "version": "2.3.0",
+  "version": "2.9.0",
   "private": true,
   "description": "Reference backend for @triple-h/chatbot: Fastify + PostgreSQL/pgvector, provider adapters (mock, Ollama, OpenAI-compatible, HTTP adapters to existing project backends), RAG and local-disk attachments.",
   "type": "module",
@@ -32,10 +32,11 @@
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/multipart": "^10.1.9",
-    "@triple-h/chatbot": "2.3.0",
+    "@triple-h/chatbot": "2.9.0",
     "fastify": "^5.12.8",
     "jose": "^6.3.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "unpdf": "3.0.0"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",

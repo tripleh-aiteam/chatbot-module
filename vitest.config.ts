@@ -10,6 +10,7 @@ const alias = [
   { find: /^@triple-h\/chatbot\/protocol$/, replacement: src("protocol/index.ts") },
   { find: /^@triple-h\/chatbot\/client$/, replacement: src("client/index.ts") },
   { find: /^@triple-h\/chatbot\/react$/, replacement: src("react/index.ts") },
+  { find: /^@triple-h\/chatbot\/voice$/, replacement: src("voice/index.ts") },
   { find: /^@triple-h\/chatbot$/, replacement: src("index.ts") },
 ];
 
