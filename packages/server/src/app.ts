@@ -14,15 +14,16 @@ import {
   type QueueItem,
   type HealthResponse,
   type StreamEvent,
+  type UsageReport,
 } from "@triple-h/chatbot/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { DEFAULT_ALLOWED_TYPES, MAX_EXTRACTED_CHARS, contentMismatch, readAttachment, safeDisplayName, type AttachmentStorage, type ReadResult } from "./attachments/index.js";
 import { httpOcr } from "./attachments/ocr.js";
 import { assertAuthPolicy, AuthError, Authenticator, type AuthPolicy } from "./auth/index.js";
 import { toIdentity, type Principal } from "./auth/types.js";
-import { ChatError, ChatService, ownerOf, titleFrom, validateMessage } from "./chat-service.js";
+import { ChatError, ChatService, ownerOf, titleFrom, utcDay, validateMessage } from "./chat-service.js";
 import { SERVER_VERSION, type ServerConfig } from "./config.js";
-import { publicProjectInfo, type ProjectConfig, type ProjectRegistry } from "./projects.js";
+import { publicProjectInfo, type ProjectConfig, type ProjectRegistry, type ProviderConfig } from "./projects.js";
 import type { ChatProvider, PromptMessage } from "./providers/index.js";
 import { BuiltinRetriever, EmbedderRegistry, HttpRetriever } from "./rag/index.js";
 import { KnowledgeError, KnowledgeService, validDate } from "./rag/knowledge.js";
@@ -47,6 +48,8 @@ export interface AppDeps {
   attachments: AttachmentStorage;
   /** Tests inject providers here; production builds them from projects.json. */
   providerFor?: (project: ProjectConfig) => ChatProvider;
+  /** Builds each provider of a project's chain (2.7; tests use fakes). */
+  providerForConfig?: (config: ProviderConfig, project: ProjectConfig) => ChatProvider;
   logger?: boolean;
   /** Queue worker and authorization-window settings (tests shorten leases; see queue/worker.ts). */
   queue?: WorkerOptions & QueueServiceOptions & { autoStart?: boolean };
@@ -91,6 +94,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     knowledge: deps.storage.knowledge,
     retrievers: { builtin: new BuiltinRetriever(deps.storage.knowledge, embedders), http },
     providerFor: deps.providerFor,
+    providerForConfig: deps.providerForConfig,
+    usage: deps.storage.usage,
     log: app.log,
   });
   const queueEvents = new QueueEvents();
@@ -231,6 +236,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.get<P>("/v1/projects/:projectId/me", { preHandler: withPrincipal }, async (req) => toIdentity(req.principal!));
 
+  // The caller's own token use today and the budget that applies (2.7). Never another user's numbers.
+  app.get<P>("/v1/projects/:projectId/me/usage", { preHandler: withPrincipal }, async (req): Promise<UsageReport> => {
+    const p = req.principal!;
+    const day = utcDay();
+    const t = await deps.storage.usage.totals({ tenantId: p.tenantId, projectId: req.project!.id, day, subject: p.subject });
+    const limit = req.project!.budget?.dailyTokensPerUser;
+    return {
+      day,
+      user: t,
+      budget: limit === undefined ? {} : { dailyTokensPerUser: limit, remainingForUser: Math.max(0, limit - t.inputTokens - t.outputTokens) },
+    };
+  });
+
 
   app.post<P & { Body: { title?: string; clientRequestId?: string } }>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req, reply) => {
     const title = cleanTitle(req.body?.title);
@@ -340,7 +358,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       }
       const text = stored?.content ?? "";
       if (text.length > sent) emit({ event: "token", data: { delta: text.slice(sent) } });
-      return { conversationId: cid, item: final, messageId, text, citations, actions };
+      return { conversationId: cid, item: final, messageId, text, citations, actions, answeredBy: stored?.answeredBy };
     } finally {
       unsubscribe();
     }
@@ -349,6 +367,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const turnError = (item: QueueItem): ChatError | null => {
     if (item.state === "queued") return new ChatError(409, "conversation_paused", "The conversation's queue is paused, so this message is waiting. Resume the queue to continue.");
     if (item.state === "failed" || item.state === "interrupted") {
+      // a used-up daily budget is not a passing fault: 429, and retrying today will not help
+      if (item.error?.code === "budget_exceeded") return new ChatError(429, "budget_exceeded", item.error.message, false);
       return new ChatError(item.error?.code === "knowledge_unavailable" ? 503 : 502, item.error?.code ?? "failed", item.error?.message ?? "The answer failed.", true);
     }
     return null;
@@ -361,7 +381,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const status = r.item.state === "completed" ? "complete" : "cancelled";
     return {
       conversationId: r.conversationId,
-      message: { id: r.messageId, conversationId: r.conversationId, role: "assistant", content: r.text, citations: r.citations.length ? r.citations : undefined, createdAt: new Date().toISOString(), status },
+      message: { id: r.messageId, conversationId: r.conversationId, role: "assistant", content: r.text, citations: r.citations.length ? r.citations : undefined, createdAt: new Date().toISOString(), status, answeredBy: r.answeredBy },
       actions: r.actions.length ? r.actions : undefined,
     };
   });

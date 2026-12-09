@@ -13,7 +13,7 @@ import { keywordTerms } from "../rag/query.js";
 import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { MemoryLifecycleStore } from "../lifecycle/memory.js";
 import { MemoryQueueStore } from "../queue/memory.js";
-import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
+import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
 
 export type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
@@ -133,7 +133,7 @@ export class MemoryConversationStore implements ConversationStore {
     this.updateMessageSync(id, patch);
   }
 
-  updateMessageSync(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status" | "actions">> & { provenance?: Provenance; sourceRefs?: string[] }): void {
+  updateMessageSync(id: string, patch: Partial<Pick<Message, "content" | "citations" | "status" | "actions" | "answeredBy">> & { provenance?: Provenance; sourceRefs?: string[] }): void {
     for (const list of this.messages.values()) {
       const msg = list.find((m) => m.id === id);
       if (msg) {
@@ -344,10 +344,29 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
   }
 }
 
+export class MemoryUsageStore implements UsageStore {
+  private readonly rows: UsageEntry[] = [];
+
+  async add(e: UsageEntry): Promise<void> {
+    this.rows.push({ ...e });
+  }
+
+  async totals(q: { tenantId: string; projectId: string; day: string; subject?: string }): Promise<UsageTotals> {
+    const out = { requests: 0, inputTokens: 0, outputTokens: 0 };
+    for (const r of this.rows) {
+      if (r.tenantId !== q.tenantId || r.projectId !== q.projectId || r.day !== q.day || (q.subject !== undefined && r.subject !== q.subject)) continue;
+      out.requests++;
+      out.inputTokens += r.inputTokens;
+      out.outputTokens += r.outputTokens;
+    }
+    return out;
+  }
+}
+
 export function createMemoryStorage(): Storage {
   const conversations = new MemoryConversationStore();
   const queue = new MemoryQueueStore(conversations);
-  return { conversations, knowledge: new MemoryKnowledgeStore(), queue, lifecycle: new MemoryLifecycleStore(conversations, queue) };
+  return { usage: new MemoryUsageStore(), conversations, knowledge: new MemoryKnowledgeStore(), queue, lifecycle: new MemoryLifecycleStore(conversations, queue) };
 }
 
 function owns(c: MemConversation, o: Owner): boolean {

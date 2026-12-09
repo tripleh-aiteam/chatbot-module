@@ -387,6 +387,119 @@
         "answerTokens": 1024,
         "evidenceTokens": 1500
       }
+    },
+    {
+      "id": "review-providers",
+      "name": "Review: providers and fallback",
+      "description": "Fictional. The main model is an address where nothing listens (a real connection failure). Fallback 1 is the FAKE cloud model on the fake upstream (Anthropic format, development only, not Anthropic). Fallback 2 is the local mock model.",
+      "greeting": {
+        "en": "Provider review. The main model is down on purpose: answers come from a fallback, and each answer says so.",
+        "ko": "모델 검토. 기본 모델은 일부러 꺼져 있어 예비 모델이 답하며, 답변마다 그 사실이 표시됩니다."
+      },
+      "suggestions": [
+        "Hello, who is answering?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "openai-compatible",
+        "baseUrl": "http://127.0.0.1:1/v1",
+        "model": "nothing-listens-here",
+        "location": "local",
+        "timeouts": {
+          "firstTokenMs": 5000
+        }
+      },
+      "fallbacks": [
+        {
+          "kind": "anthropic",
+          "model": "fake-cloud-model",
+          "apiKey": "env:CHATBOT_REVIEW_FAKE_CLOUD_KEY",
+          "baseUrl": "env:CHATBOT_REVIEW_UPSTREAM_CLOUD_URL"
+        },
+        {
+          "kind": "mock",
+          "delayMs": 30
+        }
+      ],
+      "rag": {
+        "kind": "builtin",
+        "topK": 3
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      }
+    },
+    {
+      "id": "review-budget",
+      "name": "Review: daily token budget",
+      "description": "Fictional. Mock model; each user may use 1000 tokens per UTC day, then the server refuses with budget_exceeded.",
+      "greeting": {
+        "en": "Budget review. Each user may use 1000 tokens per day here.",
+        "ko": "예산 검토. 여기서는 사용자마다 하루 1000 토큰까지 쓸 수 있습니다."
+      },
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 10
+      },
+      "rag": {
+        "kind": "none"
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "queue": {
+        "maxPending": 10
+      },
+      "budget": {
+        "dailyTokensPerUser": 1000
+      }
     }
   ]
 }

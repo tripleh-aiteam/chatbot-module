@@ -40,6 +40,8 @@ export interface ChatTurn {
   /** cancelled: stopped by the user; interrupted: the outcome is unknown (for example a server restart). */
   status: "streaming" | "complete" | "cancelled" | "interrupted" | "error";
   error?: string;
+  /** True when a backup model answered because the main one was unavailable (2.7). */
+  fallback?: boolean;
 }
 
 /** A message waiting to be answered: from the server's queue, or still being sent ("sending"). */
@@ -742,6 +744,7 @@ export function useChat(options: UseChatOptions): UseChat {
         actions: actions[m.id] ?? m.actions,
         attachments: m.attachments,
         status: m.status ?? "complete",
+        fallback: m.answeredBy?.fallback || undefined,
         error: m.status === "error" ? (errors.get(m.id) ?? "This answer failed.") : m.status === "interrupted" ? errors.get(m.id) : undefined,
       };
     });

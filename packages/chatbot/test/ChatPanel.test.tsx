@@ -37,6 +37,12 @@ function gatedProvider() {
         return;
       }
       yield { type: "text", delta: `answer to ${input.query}` };
+      if (input.query.includes("[backup]")) {
+        // what the provider chain sends when a fallback answers (2.7)
+        yield { type: "route", provider: "backup", model: "b", index: 1, fallback: true, skipped: [{ index: 0, reason: "upstream_unavailable" }] };
+        yield { type: "text", delta: "from the backup" };
+        return;
+      }
       if (input.query.includes("[actions]")) {
         yield { type: "action", action: { type: "navigate", to: "/reports", label: "Open reports" } };
         yield { type: "action", action: { type: "ui_command", command: "open_settings", label: "Settings" } };
@@ -273,6 +279,16 @@ describe("ChatPanel with the server queue", () => {
     fireEvent.click(unknown); // no handler registered: nothing happens
     expect(navigated).toEqual(["/reports"]);
     expect(tools).toEqual(["open_settings"]);
+  });
+
+  it("an answer from a backup model says so; a normal answer does not", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await type("[backup] hello");
+    await waitFor(() => expect(screen.getByTestId("chatbot-answered-by-backup").textContent).toMatch(/backup model/), { timeout: 4000 });
+    await type("[actions] again");
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-action").length).toBeGreaterThan(0), { timeout: 4000 });
+    expect(screen.getAllByTestId("chatbot-answered-by-backup")).toHaveLength(1);
   });
 
   it("switching account drops the old account's late events (no cross-account text)", async () => {

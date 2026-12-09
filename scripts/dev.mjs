@@ -128,6 +128,9 @@ if (devAuth && environment !== "production") {
     CHATBOT_REVIEW_UPSTREAM_SEARCH_URL: `${upstreamUrl}/search`,
     CHATBOT_REVIEW_UPSTREAM_ACCESS_URL: `${upstreamUrl}/access`,
     CHATBOT_REVIEW_UPSTREAM_OCR_URL: `${upstreamUrl}/ocr`,
+    // #providers review: a FAKE cloud model on the fake upstream; the "key" is a fixed placeholder, not a secret
+    CHATBOT_REVIEW_UPSTREAM_CLOUD_URL: `${upstreamUrl}/cloud`,
+    CHATBOT_REVIEW_FAKE_CLOUD_KEY: "not-a-real-key",
   };
   const svcEnv = { CHATBOT_HOST: host, CHATBOT_ENV: environment, CHATBOT_DEV_API_URL: apiUrl, CHATBOT_DEV_IDP_PORT: String(idpPort), CHATBOT_REVIEW_UPSTREAM_PORT: String(upstreamPort) };
   start("idp", [], svcEnv, path.join(root, "scripts", "dev-idp.mjs")).on("exit", (c) => c && console.error(`[dev] the fictional identity provider stopped (exit ${c}).`));

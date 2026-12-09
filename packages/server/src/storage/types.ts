@@ -83,7 +83,35 @@ export type BranchResult =
   | { conversation: Conversation; copied: number; source: { content: string; attachments: AttachmentRef[] }; created: boolean; error?: undefined }
   | { error: "not_found" | "message_not_found" | "not_a_user_message" | "request_conflict" };
 
+/** Daily token use (2.7). Counts only; the provider's numbers when it reports them, otherwise estimates. */
+export interface UsageEntry {
+  tenantId: string;
+  projectId: string;
+  subject: string;
+  /** YYYY-MM-DD (UTC). */
+  day: string;
+  provider: string;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimated: boolean;
+}
+
+export interface UsageTotals {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface UsageStore {
+  add(e: UsageEntry): Promise<void>;
+  /** Totals for one day: the whole project, or one subject when given. */
+  totals(q: { tenantId: string; projectId: string; day: string; subject?: string }): Promise<UsageTotals>;
+}
+
 export interface Storage {
+  /** Token use per day (2.7). */
+  usage: UsageStore;
   conversations: ConversationStore;
   knowledge: KnowledgeStore;
   /** Server-authoritative message queue (queue/types.ts). */

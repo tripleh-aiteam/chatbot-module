@@ -26,6 +26,7 @@ Contents: [1. Data inventory](#1-data-inventory) · [2. Export](#2-export) · [3
 | Deletion ledger (ids, times, reason, owner hash) | `conversation_deletions` | operations | written; holds no content |
 | File clean-up jobs (storage key, attempts, error code) | `cleanup_jobs` | operations | written; holds no content |
 | Retention activations and run records (counts) | `retention_activations`, `retention_runs` | operations | unchanged |
+| Daily token counts per user, provider and model (2.7; no text) | `usage_daily` | operations (budgets) | unchanged: counts stay until an operator removes old days |
 
 Rules that follow from the table:
 
@@ -36,6 +37,9 @@ Rules that follow from the table:
 - **Independently retained** data is knowledge documents, and uploads that were never linked to a message. Uploads
   have their own expiry ([5.4](#54-unlinked-uploads)). Knowledge documents are kept even when an answer in the deleted
   conversation cited them.
+- **Token counts** (`usage_daily`, 2.7) hold the user's subject, the day, the provider and the numbers, never text.
+  They are not removed by conversation deletion or retention. An operator can delete old days with SQL
+  (`DELETE FROM usage_daily WHERE day < …`); user-level deletion of them is part of Stage G.
 - Memory mode (`CHATBOT_STORAGE=memory`) keeps the same structures in process memory. Everything there is lost on
   restart anyway.
 

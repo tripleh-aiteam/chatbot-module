@@ -3,7 +3,7 @@ import { TINY_PNG, makePdf } from "../packages/server/test/fixtures/files";
 
 // The local review sections run against the REAL API with fictional users signed by the dev IdP.
 // Needs development keys (`npm run auth:dev-setup`); the Playwright web server runs it with --if-missing.
-const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts", "rag", "files"];
+const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts", "rag", "files", "providers"];
 
 for (const id of SECTIONS) {
   test(`review page: every ${id} check passes against the real API`, async ({ page }) => {
@@ -198,6 +198,23 @@ test("files UI: each attached file shows how it was read; a mismatched file is r
   await input.press("Enter");
   await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
   await expect(panel.getByTestId("chatbot-turn-user").last()).toContainText("guide.pdf");
+});
+
+test("providers UI: an answer from a fallback model says so (main model down on purpose)", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/review.html#providers");
+  const section = page.getByTestId("review-providers");
+  await section.locator("summary").first().click();
+  const panel = section.getByTestId("chatbot-panel");
+  const input = panel.getByTestId("chatbot-input");
+  await input.fill("Hello, who is answering?");
+  await input.press("Enter");
+  const answer = panel.getByTestId("chatbot-turn-assistant").last();
+  await expect(answer).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  // which fallback answers depends on whether the question retrieved knowledge (then only the local mock may answer;
+  // the section's checks cover both cases); either way the answer must say a backup model gave it
+  await expect(answer.getByTestId("chatbot-answered-by-backup")).toContainText("backup model");
+  await expect(answer).toContainText(/FAKE cloud answer|Deterministic mock provider/);
 });
 
 test("layouts: the widget opens full screen on a phone-sized viewport", async ({ page }) => {

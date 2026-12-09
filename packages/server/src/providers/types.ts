@@ -23,6 +23,13 @@ export interface ProviderInput {
   history: PromptMessage[];
   citations: Citation[];
   context?: Record<string, unknown>;
+  /** Most tokens the answer may use (2.7; adapters that support it pass it on). */
+  maxOutputTokens?: number;
+  /**
+   * What this call carries besides the typed message (2.7). A remote fallback is skipped for calls with retrieved
+   * knowledge or attachments unless the project allows it (providerPolicy.remoteFallbackWithContext).
+   */
+  carries?: { evidence: boolean; attachments: boolean };
 }
 
 export type ProviderChunk =
@@ -30,6 +37,8 @@ export type ProviderChunk =
   /** An action proposed by the backend. It is sanitized (sanitizeAction) before it reaches a browser. */
   | { type: "action"; action: unknown }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
+  /** Which configured provider is answering (2.7): sent by the provider chain before the first text. */
+  | { type: "route"; provider: string; model?: string; index: number; fallback: boolean; skipped: { index: number; reason: string }[] }
   | { type: "finish"; reason: "stop" | "length" };
 
 export interface ChatProvider {

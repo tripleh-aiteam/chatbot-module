@@ -9,7 +9,7 @@ stage.
 |---|---|
 | Branch | `feat/authenticated-rag-permissions` (kept unchanged from here on) |
 | Commit | `c1ae04e` (code identical to `f7fe53f`, plus `docs/WORK_SUMMARY.md`) |
-| Version | 2.3.0 (baseline); this branch is at 2.4.0 |
+| Version | 2.3.0 (baseline); this branch is at 2.7.0 |
 | Pull request | https://github.com/tripleh-aiteam/chatbot-module/pull/1 (draft, into `v2-platform`) |
 | Next-stage branch | `feat/chatbot-next-stage`, created from `c1ae04e`; its draft PR targets `feat/authenticated-rag-permissions` |
 
@@ -67,8 +67,8 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 |---|---|---|
 | Ollama | Verified [real local model] | `npm run test:live` |
 | OpenAI | Partial [mock/adapter] | `openai-compatible` against a fake gateway; never a real cloud call |
-| Anthropic, Gemini native | Missing | — |
-| Capability-aware selection, fallback chains, cooldown, budgets, usage | Missing | Run deadline and Retry only |
+| Anthropic, Gemini native | Partial [mock/adapter] (2.7.0) | Native adapters tested against fake servers only; no key or spending approval for a real call |
+| Capability-aware selection, fallback chains, cooldown, budgets, usage | Verified [mock/adapter] + [real local model] (2.7.0) | Chain with context-window and local-data eligibility, opt-in retries, cooldown, deadlines, daily token budgets, usage; real fallback to Ollama tested. Gaps: cost (money) budgets, cooldown per process |
 
 ### E. Application awareness and actions
 
@@ -136,7 +136,8 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | A: chat UI | done | 2.4.0 | see `git log --oneline` on this branch ("Stage A") |
 | B: RAG evidence and evaluation | done | 2.5.0 | see `git log --oneline` ("Stage B") |
 | C: files | done | 2.6.0 | see `git log --oneline` ("Stage C") |
-| D: providers | next | — | — |
+| D: providers | done | 2.7.0 | see `git log --oneline` ("Stage D") |
+| E: application awareness and actions | next | — | — |
 
 ### Stage A results (9 Dec 2026)
 
@@ -220,3 +221,45 @@ Findings worth knowing when resuming:
   `tsx watch`, which restarts it on a change and breaks the test that is running.
 - Files made by python-docx, openpyxl and Chrome's PDF printer were read correctly, Korean included. A formula without
   a saved result reads as empty.
+
+### Stage D results (9 Dec 2026)
+
+Delivered (details in [PROVIDERS.md](PROVIDERS.md); checklist rows 119–131):
+- A provider chain: up to 4 fallbacks, tried only before the first text.
+- Opt-in retries (default 0).
+- Cooldown, used only while another provider is available.
+- Context-window eligibility.
+- First-token and idle deadlines.
+- Local data kept off remote fallbacks unless allowed; `providerPolicy.localOnly`.
+- Native `anthropic` and `gemini` adapters.
+- `maxOutputTokens` per provider.
+- Daily token budgets (`429 budget_exceeded`) and usage counting (migration 009, `GET …/me/usage`, `myUsage()`).
+- `Message.answeredBy`, with a "backup model" note in the panel.
+- The review section `#providers`.
+
+Checks run (kinds kept apart):
+
+| Check | Kind | Result |
+|---|---|---|
+| typecheck, build | — | passed |
+| unit + integration, memory mode | [mock/adapter] | 264 passed, 19 skipped (opt-in live and PostgreSQL-only tests) |
+| unit + integration, PostgreSQL | [mock/adapter] | 281 passed, 7 skipped |
+| e2e, memory and PostgreSQL storage | [mock/adapter] | 26 passed each (includes `#providers` and "providers UI") |
+| pack:check | — | passed (2.7.0 tarballs, both `private: true`) |
+| external:check (fictional apps installing the tarballs) | [external consumer] | headless 23/23, browser 12/12; these apps do not exercise the 2.7 features, so rows 119–131 are not labelled [external consumer] |
+| Anthropic and Gemini adapters | [mock/adapter] (fake servers) | passed; **no real cloud call** (no key, no spending approval) |
+| Fallback to a real local model (`npm run test:live`) | [real local model] | gemma3:4b answered behind a main model that refused connections; recorded as a fallback; Ollama's counts stored (142 in / 4 out) |
+
+Findings worth knowing when resuming:
+- **A queued turn refused for budget came back as a retryable 502.** Found while writing the tests, and fixed: it is
+  now `429`, not retryable.
+- **`POST …/chat` did not return `answeredBy`** although the stored message had it. Found by the review section, and
+  fixed; a server test covers it.
+- **Thinking models spend `maxOutputTokens` on thinking.** qwen3.5 with 64 tokens returned no visible text
+  (`done_reason: length`). PROVIDERS.md §2 says how to configure for this.
+- **A test assumption was wrong, not the code.** The review's chat question retrieved Alice's private note from an
+  earlier check. The local mock fallback therefore answered instead of the FAKE cloud, which is the intended rule.
+  The e2e test now checks the backup note, whichever fallback answered.
+- **An edit made with a Python heredoc turned the escape `\n` into a real newline** in `scripts/fake-upstream.mjs`,
+  so the fake upstream did not start. Use the Edit tool for escapes.
+

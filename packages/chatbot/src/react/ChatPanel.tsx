@@ -783,6 +783,11 @@ function TurnView(p: TurnProps) {
               ))}
             </div>
           ) : null}
+          {turn.fallback && (
+            <div data-testid="chatbot-answered-by-backup" style={{ fontSize: 12, opacity: 0.7 }}>
+              {t.answeredByBackup}
+            </div>
+          )}
           {turn.status === "cancelled" && <div style={{ fontSize: 12, opacity: 0.7 }}>{t.stopped}</div>}
           {turn.status === "interrupted" && <div style={{ fontSize: 12, color: "var(--thcb-warning)" }}>{t.interrupted}</div>}
           {turn.status === "error" && (

@@ -15,6 +15,9 @@
  *   POST /_review/revoke { doc, user }     -> remove a user's access (revocation demo)
  *   POST /_review/mode { mode }          -> "ok" | "down" (500) | "deny" (403): shows the chatbot failing closed
  *   POST /_review/reset
+ *   POST /cloud/v1/messages                -> FAKE cloud model in the Anthropic Messages stream format (#providers
+ *                                             review). It is not Anthropic and calls nothing; it records the prompts
+ *                                             it received so the review can show what a cloud fallback was sent.
  */
 import http from "node:http";
 import { existsSync, readFileSync } from "node:fs";
@@ -46,6 +49,7 @@ const initial = () => [
 let docs = initial();
 let mode = "ok";
 const calls = [];
+const cloudPrompts = [];
 
 const canRead = (d, c) => d.tenant === c.tenant && (d.users === "*" || d.users.includes(c.sub) || d.groups.some((g) => (c.groups ?? []).includes(g)));
 
@@ -116,7 +120,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { results });
     }
     if (url.pathname === "/_review/state") {
-      return send(res, 200, { kind: "FAKE upstream (development only)", mode, documents: docs.map(({ text: _t, ...d }) => d), calls }, origin);
+      return send(res, 200, { kind: "FAKE upstream (development only)", mode, documents: docs.map(({ text: _t, ...d }) => d), calls, cloudPrompts }, origin);
     }
     if (url.pathname === "/_review/revoke" && req.method === "POST") {
       const { doc, user } = await body(req);
@@ -137,6 +141,7 @@ const server = http.createServer(async (req, res) => {
       docs = initial();
       mode = "ok";
       calls.length = 0;
+      cloudPrompts.length = 0;
       return send(res, 200, { reset: true }, origin);
     }
     if (url.pathname === "/health") return send(res, 200, { ok: true, kind: "FAKE upstream" }, origin);
@@ -149,6 +154,21 @@ const server = http.createServer(async (req, res) => {
       }
       record({ path: "/ocr", status: 200, reason: `${req.headers["content-type"]} ${size} bytes` });
       return send(res, 200, { text: "FAKE OCR: fictional receipt, total 12 coins" }, origin);
+    }
+    if (url.pathname === "/cloud/v1/messages" && req.method === "POST") {
+      if (req.headers["x-api-key"] !== "not-a-real-key") return send(res, 401, { type: "error", error: { type: "authentication_error", message: "FAKE cloud: wrong key" } });
+      const b = await body(req);
+      const prompt = [b.system ?? "", ...(b.messages ?? []).map((m) => m.content)].join("\n");
+      cloudPrompts.push(prompt.slice(0, 4000));
+      if (cloudPrompts.length > 20) cloudPrompts.shift();
+      record({ path: "/cloud/v1/messages", status: 200, reason: `${prompt.length} characters` });
+      const ev = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      res.write(ev("message_start", { type: "message_start", message: { usage: { input_tokens: Math.ceil(prompt.length / 4) } } }));
+      res.write(ev("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "FAKE cloud answer (development only)." } }));
+      res.write(ev("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 8 } }));
+      res.end(ev("message_stop", { type: "message_stop" }));
+      return;
     }
     send(res, 404, { error: "not found" }, origin);
   } catch (e) {

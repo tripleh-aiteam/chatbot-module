@@ -1,10 +1,10 @@
 {
   "$comment": "FICTIONAL review users for the local development identity provider (scripts/dev-idp.mjs). Not real people.",
   "users": {
-    "alice": { "sub": "alice", "name": "Alice (fictional)", "tenant": "acme", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files"], "roles": ["contributor"], "groups": ["team-orion"] },
-    "bob": { "sub": "bob", "name": "Bob (fictional)", "tenant": "acme", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files"], "roles": ["contributor"], "groups": ["team-nova"] },
-    "carol": { "sub": "carol", "name": "Carol, admin (fictional)", "tenant": "acme", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files"], "roles": ["contributor", "admin"], "groups": ["team-orion"] },
+    "alice": { "sub": "alice", "name": "Alice (fictional)", "tenant": "acme", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget"], "roles": ["contributor"], "groups": ["team-orion"] },
+    "bob": { "sub": "bob", "name": "Bob (fictional)", "tenant": "acme", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget"], "roles": ["contributor"], "groups": ["team-nova"] },
+    "carol": { "sub": "carol", "name": "Carol, admin (fictional)", "tenant": "acme", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget"], "roles": ["contributor", "admin"], "groups": ["team-orion"] },
     "dana": { "sub": "dana", "name": "Dana, not a member (fictional)", "tenant": "acme", "projects": [], "roles": ["contributor"], "groups": [] },
-    "mallory": { "sub": "mallory", "name": "Mallory, other tenant (fictional)", "tenant": "globex", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files"], "roles": ["contributor", "admin"], "groups": ["team-orion"] }
+    "mallory": { "sub": "mallory", "name": "Mallory, other tenant (fictional)", "tenant": "globex", "projects": ["review", "review-adapter", "review-queue", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget"], "roles": ["contributor", "admin"], "groups": ["team-orion"] }
   }
 }

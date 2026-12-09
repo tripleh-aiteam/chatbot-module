@@ -126,3 +126,17 @@ describe("ChatClient conversation lifecycle", () => {
     await expect(c2.deleteConversation("c1")).rejects.toMatchObject({ status: 404 });
   });
 });
+
+describe("ChatClient.myUsage (2.7)", () => {
+  it("reads the caller's own usage from /me/usage", async () => {
+    const report = { day: "2026-12-09", user: { requests: 2, inputTokens: 80, outputTokens: 20 }, budget: { dailyTokensPerUser: 1000, remainingForUser: 900 } };
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      calls.push(String(url));
+      return new Response(JSON.stringify(report), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const client = new ChatClient({ baseUrl: "http://api.test", projectId: "p1", userId: "u1", fetch: fetchImpl });
+    expect(await client.myUsage()).toEqual(report);
+    expect(calls).toEqual(["http://api.test/v1/projects/p1/me/usage"]);
+  });
+});

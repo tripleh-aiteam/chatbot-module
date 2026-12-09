@@ -90,7 +90,23 @@ export interface KnowledgePolicy {
   adminRoles?: string[];
 }
 
-export type ProviderConfig =
+/**
+ * Settings every provider accepts (2.7, docs/PROVIDERS.md).
+ * location: where prompts go. Defaults: mock and ollama "local"; openai-compatible and http "remote"; anthropic and
+ *   gemini are always "remote". Declare "local" only for a service on infrastructure you control.
+ * contextWindow: the provider is skipped for prompts that do not fit. maxOutputTokens: passed to the provider.
+ * timeouts: firstTokenMs (default 120000) until the first text; idleMs (default 60000) between pieces.
+ */
+export interface ProviderCommon {
+  location?: "local" | "remote";
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  timeouts?: { firstTokenMs?: number; idleMs?: number };
+}
+
+export type ProviderConfig = ProviderCommon & ProviderKindConfig;
+
+export type ProviderKindConfig =
   /**
    * faults (DEVELOPMENT ONLY, refused in production): messages containing [slow] answer slowly, [fail] fail after a
    * partial answer, [fail-once] fail the first time only, [hold] pauses 25 s after the first piece. Used by the local queue review page and tests.
@@ -98,6 +114,10 @@ export type ProviderConfig =
   | { kind: "mock"; delayMs?: number; faults?: boolean }
   | { kind: "ollama"; baseUrl?: string; model: string; options?: Record<string, unknown> }
   | { kind: "openai-compatible"; baseUrl: string; model: string; apiKey?: string; extraBody?: Record<string, unknown> }
+  /** Native Anthropic Messages API (2.7). apiKey must be "env:NAME" or "file:PATH". */
+  | { kind: "anthropic"; model: string; apiKey: string; baseUrl?: string }
+  /** Native Google Gemini API (2.7). apiKey must be "env:NAME" or "file:PATH". */
+  | { kind: "gemini"; model: string; apiKey: string; baseUrl?: string }
   | {
       /** Adapter to an EXISTING project backend (FastAPI or anything HTTP). The project keeps its own model code. */
       kind: "http";
@@ -156,6 +176,17 @@ export interface ProjectConfig {
   systemPrompt?: string;
   allowedOrigins: string[];
   provider: ProviderConfig;
+  /** Tried in order when the provider fails before its first text (2.7). Not "http". At most 4. */
+  fallbacks?: ProviderConfig[];
+  /**
+   * localOnly: every provider (and fallback) must be "local"; the project refuses to load otherwise.
+   * retries (0-3, default 0): same-provider retries for retryable errors before the first text.
+   * remoteFallbackWithContext (default false): allow a REMOTE fallback for calls that carry retrieved knowledge or
+   *   attachments. cooldown: skip a provider after `failures` failures in a row (default 3) for `ms` (default 30000).
+   */
+  providerPolicy?: { localOnly?: boolean; retries?: number; remoteFallbackWithContext?: boolean; cooldown?: { failures?: number; ms?: number } };
+  /** Daily token budgets (2.7), counted from provider usage or estimated; UTC days. Past a budget: 429 budget_exceeded. */
+  budget?: { dailyTokensPerUser?: number; dailyTokensPerProject?: number };
   rag: RagConfig;
   /**
    * File uploads. `allowedTypes` defaults to text, PDF, DOCX, XLSX, PPTX and PNG/JPEG/WebP. `maxChars` (default 20000,
@@ -270,6 +301,11 @@ function resolveUrlRefs(p: ProjectConfig): ProjectConfig {
   const out = { ...p };
   if (p.rag?.kind === "http") out.rag = { ...p.rag, url: fix(p.rag.url, "rag.url")!, accessCheckUrl: fix(p.rag.accessCheckUrl, "rag.accessCheckUrl") };
   if (p.provider?.kind === "http") out.provider = { ...p.provider, url: fix(p.provider.url, "provider.url")! };
+  // model base URLs (2.7), for the provider and each fallback
+  const base = (c: ProviderConfig, field: string): ProviderConfig =>
+    c && typeof c === "object" && "baseUrl" in c && typeof c.baseUrl === "string" ? ({ ...c, baseUrl: fix(c.baseUrl, `${field}.baseUrl`) } as ProviderConfig) : c;
+  if (p.provider) out.provider = base(out.provider, "provider");
+  if (Array.isArray(p.fallbacks)) out.fallbacks = p.fallbacks.map((f, i) => base(f, `fallbacks[${i}]`));
   if (p.attachments?.ocr && typeof p.attachments.ocr === "object") {
     out.attachments = { ...p.attachments, ocr: { ...p.attachments.ocr, url: fix(p.attachments.ocr.url, "attachments.ocr.url")! } };
   }
@@ -285,14 +321,9 @@ function validateProject(p: ProjectConfig): void {
   for (const o of p.allowedOrigins) {
     if (o === "*") throw new Error(`${where}: "*" is not allowed in allowedOrigins; list the real origins`);
   }
-  const kinds = ["mock", "ollama", "openai-compatible", "http"];
-  if (!p.provider || !kinds.includes(p.provider.kind)) throw new Error(`${where}: provider.kind must be one of ${kinds.join(", ")}`);
-  if (p.provider.kind === "http" && !["legacy-talk", "json", "sse-text", "openai-stream"].includes(p.provider.format)) {
-    throw new Error(`${where}: provider.format must be legacy-talk, json, sse-text or openai-stream`);
-  }
-  if ((p.provider.kind === "ollama" || p.provider.kind === "openai-compatible") && !p.provider.model) {
-    throw new Error(`${where}: provider.model is required for ${p.provider.kind}`);
-  }
+  if (!p.provider || typeof p.provider !== "object") throw new Error(`${where}: provider is required`);
+  validateProvider(p.provider, `${where}: provider`, true);
+  validateProviderPolicy(p, where);
   if (p.queue?.maxPending !== undefined && (!Number.isInteger(p.queue.maxPending) || p.queue.maxPending < 1 || p.queue.maxPending > 100)) {
     throw new Error(`${where}: queue.maxPending must be an integer from 1 to 100`);
   }
@@ -302,6 +333,70 @@ function validateProject(p: ProjectConfig): void {
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);
   validateAuth(p, where);
+}
+
+const PROVIDER_KINDS = ["mock", "ollama", "openai-compatible", "anthropic", "gemini", "http"];
+
+/** Where prompts sent to this provider go (explicit `location`, or the kind's default). */
+export function providerLocation(c: ProviderConfig): "local" | "remote" {
+  if (c.kind === "anthropic" || c.kind === "gemini") return "remote";
+  if (c.location) return c.location;
+  return c.kind === "mock" || c.kind === "ollama" ? "local" : "remote";
+}
+
+function validateProvider(c: ProviderConfig, label: string, primary: boolean): void {
+  const int = (v: unknown, min: number, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= min && (v as number) <= max);
+  if (!c || typeof c !== "object" || !PROVIDER_KINDS.includes(c.kind)) throw new Error(`${label}.kind must be one of ${PROVIDER_KINDS.join(", ")}`);
+  if (!primary && c.kind === "http") throw new Error(`${label}: an "http" project backend cannot be a fallback`);
+  if (c.kind === "http" && !["legacy-talk", "json", "sse-text", "openai-stream"].includes(c.format)) {
+    throw new Error(`${label}.format must be legacy-talk, json, sse-text or openai-stream`);
+  }
+  if ((c.kind === "ollama" || c.kind === "openai-compatible" || c.kind === "anthropic" || c.kind === "gemini") && !c.model) {
+    throw new Error(`${label}.model is required for ${c.kind}`);
+  }
+  if ((c.kind === "anthropic" || c.kind === "gemini") && !(typeof c.apiKey === "string" && /^(env|file):./.test(c.apiKey))) {
+    throw new Error(`${label}.apiKey must be "env:NAME" or "file:PATH" (keys never live in the projects file)`);
+  }
+  if (c.location !== undefined && c.location !== "local" && c.location !== "remote") throw new Error(`${label}.location must be "local" or "remote"`);
+  if ((c.kind === "anthropic" || c.kind === "gemini") && c.location === "local") throw new Error(`${label}: ${c.kind} is a remote service; location cannot be "local"`);
+  if (!int(c.contextWindow, 1024, 2_000_000)) throw new Error(`${label}.contextWindow must be an integer from 1024 to 2000000`);
+  if (!int(c.maxOutputTokens, 16, 200_000)) throw new Error(`${label}.maxOutputTokens must be an integer from 16 to 200000`);
+  if (c.timeouts !== undefined) {
+    if (!c.timeouts || typeof c.timeouts !== "object") throw new Error(`${label}.timeouts must be an object`);
+    if (!int(c.timeouts.firstTokenMs, 1000, 600_000)) throw new Error(`${label}.timeouts.firstTokenMs must be an integer from 1000 to 600000`);
+    if (!int(c.timeouts.idleMs, 1000, 600_000)) throw new Error(`${label}.timeouts.idleMs must be an integer from 1000 to 600000`);
+  }
+}
+
+function validateProviderPolicy(p: ProjectConfig, where: string): void {
+  const int = (v: unknown, min: number, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= min && (v as number) <= max);
+  if (p.fallbacks !== undefined) {
+    if (!Array.isArray(p.fallbacks) || p.fallbacks.length > 4) throw new Error(`${where}: fallbacks must be a list of at most 4 providers`);
+    p.fallbacks.forEach((f, i) => validateProvider(f, `${where}: fallbacks[${i}]`, false));
+  }
+  const pol = p.providerPolicy;
+  if (pol !== undefined) {
+    if (!pol || typeof pol !== "object") throw new Error(`${where}: providerPolicy must be an object`);
+    if (!int(pol.retries, 0, 3)) throw new Error(`${where}: providerPolicy.retries must be an integer from 0 to 3`);
+    if (pol.cooldown !== undefined) {
+      if (!int(pol.cooldown.failures, 1, 20)) throw new Error(`${where}: providerPolicy.cooldown.failures must be an integer from 1 to 20`);
+      if (!int(pol.cooldown.ms, 1000, 3_600_000)) throw new Error(`${where}: providerPolicy.cooldown.ms must be an integer from 1000 to 3600000`);
+    }
+    if (pol.localOnly) {
+      const remote = [p.provider, ...(p.fallbacks ?? [])].map((c, i) => ({ c, i })).filter(({ c }) => providerLocation(c) === "remote");
+      if (remote.length) {
+        throw new Error(
+          `${where}: providerPolicy.localOnly is set, but ${remote.map(({ c, i }) => (i === 0 ? `provider (${c.kind})` : `fallbacks[${i - 1}] (${c.kind})`)).join(", ")} is remote`,
+        );
+      }
+    }
+  }
+  const b = p.budget;
+  if (b !== undefined) {
+    if (!b || typeof b !== "object") throw new Error(`${where}: budget must be an object`);
+    if (!int(b.dailyTokensPerUser, 1000, 1_000_000_000)) throw new Error(`${where}: budget.dailyTokensPerUser must be an integer from 1000 to 1000000000`);
+    if (!int(b.dailyTokensPerProject, 1000, 10_000_000_000)) throw new Error(`${where}: budget.dailyTokensPerProject must be an integer from 1000 to 10000000000`);
+  }
 }
 
 function validateAttachments(p: ProjectConfig, where: string): void {

@@ -1,5 +1,6 @@
 # Migration guide
 
+- [2.6 -> 2.7: providers, fallback and budgets](#26---27-providers-fallback-and-budgets)
 - [2.5 -> 2.6: reading files](#25---26-reading-files)
 - [2.4 -> 2.5: knowledge evidence, budget and citations](#24---25-knowledge-evidence-budget-and-citations)
 - [2.3 -> 2.4: Markdown, branches, conversation list, layouts](#23---24-markdown-branches-conversation-list-layouts)
@@ -7,6 +8,38 @@
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.6 -> 2.7: providers, fallback and budgets
+
+Semantics: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package. It adds no dependency.
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `009_providers_usage.sql` adds:
+   - an empty column, `messages.answered_by`;
+   - a table, `usage_daily`.
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.7.0 to get `myUsage()` and the "backup model" note. Older clients
+   ignore `answeredBy`.
+
+### Behaviour changes callers can see
+
+- **Nothing changes for a project that adds no new settings.**
+  - One provider, no retries, no budget.
+  - The two default deadlines are the only new limits. The first piece of text must arrive within 120 s, then no
+    pause may be longer than 60 s.
+  - A local model that needs longer must set `timeouts` on its provider.
+- **New errors:**
+  - `upstream_first_token_timeout` and `upstream_idle_timeout`;
+  - `no_eligible_provider`;
+  - `429 budget_exceeded`, only when a `budget` is set.
+- **New fields and routes:**
+  - `Message.answeredBy` on new assistant messages.
+  - The route `GET …/me/usage`.
+- **Token use is now counted** for every answer in `usage_daily` (numbers only), whether or not a budget is set.
+- **Base URLs of models** may now be `"env:NAME"` references.
 
 ## 2.5 -> 2.6: reading files
 

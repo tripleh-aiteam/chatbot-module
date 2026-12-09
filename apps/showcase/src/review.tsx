@@ -1167,6 +1167,88 @@ const FILES: Check[] = [
   },
 ];
 
+// ------------------------------------------------------------------------------------------------ models: fallback and budgets (2.7)
+const PP = "review-providers";
+const pc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: PP, getToken: () => token(user) });
+const BP = "review-budget";
+const bc = (user: User = "bob") => new ChatClient({ baseUrl: API, projectId: BP, getToken: () => token(user) });
+
+const PROVIDERS: Check[] = [
+  {
+    id: "prov-fallback",
+    title: "The main model is down; a fallback answers, and the stored answer records which model it was",
+    expect: "answer from the FAKE cloud model; answeredBy = anthropic (fake-cloud-model), fallback true",
+    run: async () => {
+      const r = await pc().send({ message: `Hello, who is answering? ${RUN}`, useKnowledge: false });
+      const by = r.message.answeredBy;
+      return ok(
+        by?.provider === "anthropic" && by.fallback === true && r.message.content.includes("FAKE cloud answer"),
+        `answeredBy ${JSON.stringify(by ?? null)}; answer "${r.message.content.slice(0, 60)}"`,
+      );
+    },
+  },
+  {
+    id: "prov-no-context-to-cloud",
+    title: "A question that uses private knowledge is NOT sent to the cloud fallback",
+    expect: "the local fallback (mock) answers with a citation; none of the FAKE cloud's received prompts contains the document's words",
+    run: async () => {
+      const tag = `orchid${RUN}`;
+      const doc = await pc().addDocument({ title: `Private note ${tag}`, text: `The ${tag} greenhouse code is fictional 4471.`, visibility: "private" });
+      const r = await pc().send({ message: `What is the ${tag} greenhouse code?` });
+      const cited = (r.message.citations ?? []).some((c) => c.documentId === doc.id);
+      const state = await up("/_review/state");
+      const leaked = ((state.cloudPrompts ?? []) as string[]).filter((t) => t.includes(tag)).length;
+      return ok(
+        r.message.answeredBy?.provider === "mock" && r.message.answeredBy.fallback && cited && leaked === 0,
+        `answeredBy ${JSON.stringify(r.message.answeredBy ?? null)}; cited ${cited}; cloud prompts with the document's words: ${leaked}`,
+      );
+    },
+  },
+  {
+    id: "prov-usage",
+    title: "Each answer is counted for the user who asked, and the user can see only their own numbers",
+    expect: "Alice's request count goes up by one after a question; Bob's does not",
+    run: async () => {
+      const a0 = await pc("alice").myUsage();
+      const b0 = await pc("bob").myUsage();
+      await pc("alice").send({ message: `Count this ${RUN}`, useKnowledge: false });
+      let a1 = await pc("alice").myUsage();
+      for (let i = 0; i < 20 && a1.user.requests === a0.user.requests; i++) {
+        await new Promise((r) => setTimeout(r, 100)); // counting is written just after the answer
+        a1 = await pc("alice").myUsage();
+      }
+      const b1 = await pc("bob").myUsage();
+      return ok(
+        a1.user.requests === a0.user.requests + 1 && a1.user.outputTokens > a0.user.outputTokens && b1.user.requests === b0.user.requests,
+        `Alice ${a0.user.requests} -> ${a1.user.requests} requests (${a1.user.inputTokens} in / ${a1.user.outputTokens} out, day ${a1.day}); Bob ${b0.user.requests} -> ${b1.user.requests}`,
+      );
+    },
+  },
+  {
+    id: "prov-budget",
+    title: "Past the daily budget, the server refuses before calling the model",
+    expect: "within a few questions Bob gets 429 budget_exceeded; his usage shows 0 tokens remaining (resets at midnight UTC)",
+    run: async () => {
+      let refused: ChatbotError | null = null;
+      let answered = 0;
+      for (let i = 0; i < 20 && !refused; i++) {
+        try {
+          await bc().send({ message: `Budget question ${i} ${RUN}` });
+          answered++;
+          await new Promise((r) => setTimeout(r, 100));
+        } catch (e) {
+          refused = e as ChatbotError;
+        }
+      }
+      const u = await bc().myUsage();
+      return ok(
+        refused?.status === 429 && refused.code === "budget_exceeded" && u.budget.remainingForUser === 0,
+        `answered ${answered}, then ${refused ? `${refused.status} ${refused.code}` : "never refused"}; used ${u.user.inputTokens + u.user.outputTokens} of ${u.budget.dailyTokensPerUser}`,
+      );
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -1254,6 +1336,20 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
     ),
     checks: FILES,
     chat: { project: FP, persist: true },
+  },
+  {
+    id: "providers",
+    title: "12. Models: fallback, local-only knowledge, usage and budgets",
+    intro: (
+      <>
+        Project <code>review-providers</code>: the main model is an address where nothing listens (a real connection failure). Fallback 1 is a{" "}
+        <strong>FAKE</strong> cloud model on the fake upstream (Anthropic message format; it is not Anthropic and nothing leaves this machine). Fallback 2 is
+        the local mock model. Questions that carry retrieved knowledge are never sent to a cloud fallback. Project <code>review-budget</code> allows each user
+        1000 tokens per UTC day. Real cloud providers were <strong>not</strong> checked (no keys and no spending approval).
+      </>
+    ),
+    checks: PROVIDERS,
+    chat: { project: PP, persist: true },
   },
 ];
 

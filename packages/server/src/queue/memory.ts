@@ -375,6 +375,7 @@ export class MemoryQueueStore implements QueueStore {
         provenance: o.provenance,
         sourceRefs: o.sourceRefs,
         actions: o.state === "completed" && o.actions?.length ? o.actions : undefined,
+        answeredBy: o.answeredBy,
       });
     }
     item.state = o.state;

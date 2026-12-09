@@ -47,6 +47,8 @@ export async function testApp(
     projects?: ProjectConfig[];
     storage?: Storage;
     providerFor?: (p: ProjectConfig) => ChatProvider;
+    /** Builds each configured provider of the chain (2.7); the chain itself (fallbacks, cooldown) stays real. */
+    providerForConfig?: AppDeps["providerForConfig"];
     policy?: Partial<Pick<AppDeps["config"], "environment" | "allowDemoAuth">>;
     queue?: AppDeps["queue"];
     lifecycle?: AppDeps["lifecycle"];
@@ -61,6 +63,7 @@ export async function testApp(
     storage,
     attachments: opts.attachments ? opts.attachments(dir) : new LocalDiskAttachmentStorage(dir),
     providerFor: opts.providerFor,
+    providerForConfig: opts.providerForConfig,
     logger: false,
     queue: { tickMs: 50, ...opts.queue },
     lifecycle: { autoStart: false, ...opts.lifecycle },

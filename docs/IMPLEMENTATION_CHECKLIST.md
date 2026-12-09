@@ -229,6 +229,26 @@ Semantics: [FILES.md](FILES.md).
 | 117 | OCR hook, off by default, with a declared location | `attachments/ocr.ts`, `attachments.ocr` | fake local OCR server in `files.test.ts`; review `files-ocr` (FAKE upstream) | ⚠️ [Adapter-tested] only; no real OCR engine tested |
 | 118 | Local review `#files` | `review.tsx`, project `review-files` | e2e `review.spec.ts` | ✅ |
 
+## 2.7.0: models, fallback and budgets (Stage D)
+
+Semantics: [PROVIDERS.md](PROVIDERS.md).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 119 | Fallback chain, only before the first text; never splices two models | `providers/chain.ts` | `providers.test.ts` "falls back…", "never splices…"; review `prov-fallback` (real connection failure) | ✅ |
+| 120 | Retries opt-in (default 0), retryable errors only | `ProviderChain`, `providerPolicy.retries` | "retries the same provider only when the project asks…" | ✅ |
+| 121 | Cooldown and recovery; a lone provider is always tried | `ProviderChain` health | "cools a failing provider down…", "a lone provider that is cooling down…" | ✅ |
+| 122 | First-token and idle deadlines | `withDeadlines` | "gives up on a provider that sends nothing…", "ends an answer that stops arriving…" | ✅ |
+| 123 | Context-window eligibility | `contextWindow` | "skips a provider whose context window is too small…" | ✅ |
+| 124 | Local data never sent to a remote fallback by default; `localOnly` | `location`, `remoteFallbackWithContext`, `validateProviderPolicy` | "does not send retrieved knowledge or attachments…", "localOnly refuses…"; review `prov-no-context-to-cloud` (the FAKE cloud's received prompts are checked) | ✅ |
+| 125 | Native Anthropic adapter | `providers/anthropic.ts` | fake server: request shape, headers, stream, cut-off, errors | ⚠️ [Adapter-tested] only; **no real Anthropic call** (no key or spending approval) |
+| 126 | Native Gemini adapter | `providers/gemini.ts` | fake server: request shape, key in header (not URL), stream, cut-off, errors | ⚠️ [Adapter-tested] only; **no real Gemini call** |
+| 127 | Ollama as a fallback behind a failed main model | `createProviderChain` | `npm run test:live` "live fallback to a real local model": gemma3:4b answered behind a main model that refused connections **[Real-local-model-tested]** | ✅ |
+| 128 | Daily token budgets per user and project; `429 budget_exceeded` before the model is called | `ChatService.budgetRefusal`, `turnError` | "counts each user's tokens…" (memory and PostgreSQL); review `prov-budget` | ✅ |
+| 129 | Usage counting (provider numbers or estimates), own numbers only | `usage_daily`, migration 009, `GET …/me/usage`, `myUsage()` | "usage totals add up…", "estimates tokens…", `client.test.ts`; review `prov-usage` | ✅ |
+| 130 | Which model answered, stored and shown | `Message.answeredBy`, `messages.answered_by`, panel note | API "a fallback answers… records who answered"; `ChatPanel.test.tsx`; e2e "providers UI" | ✅ |
+| 131 | Local review `#providers` | `review.tsx`, projects `review-providers`, `review-budget` | e2e `review.spec.ts` | ✅ |
+
 ## Product backlog against the original requirements
 
 Status: **verified** (checked by tests or the external check) · **partial** (works with a stated gap) · **missing** ·
@@ -239,10 +259,10 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 | Installability and onboarding | partial | Tarballs, `chatbot-server` CLI, QUICKSTART, external React/HTML/headless check (rows 65–70) | Registry publication (decision), container image, more tested platforms |
 | Flexible layouts, theme and component customization | verified | Inline, full page, sidebar, floating (phone full screen); light/dark/auto tokens as scoped CSS variables; replaceable Markdown, CodeBlock, Sources, EmptyState; logo (rows 97–98) | Screen-reader audit |
 | Markdown, code blocks, copy, edit, retry | verified | Safe Markdown and code blocks, copy, edit a sent message and regenerate as branches, conversation list with search and rename (rows 92–96) | — |
-| Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible` and `http` **[Adapter-tested]** with fake gateways; `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row); native Anthropic/Gemini adapters |
-| Eligible fallback, cooldown, retries, deadlines, budgets | partial | Run deadline (`maxRunMs`), upstream timeouts, lease recovery, explicit Retry, client transport retries for submit, per-project rate limit, `maxActivePerOwner`, queue limit | Provider fallback chain with eligibility and cooldown, token or cost budgets per user/project |
+| Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible`, `http`, native `anthropic` and `gemini` **[Adapter-tested]** with fake servers (2.7); `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row): needs keys and spending approval |
+| Eligible fallback, cooldown, retries, deadlines, budgets | verified | Fallback chain with context-window and local-data eligibility, opt-in retries, cooldown, first-token and idle deadlines, daily token budgets per user/project, usage counting (rows 119–131) | Cost (money) budgets; cooldown shared across processes |
 | RAG evidence, token budgeting, citations, evaluation | verified | Full evidence with locations and dates, token budget, citation check, follow-up retrieval, reindex, evaluation set with real local embedders (rows 101–110) | Tokenizer per model, re-ranking, a larger evaluation set |
-| PDF / Office extraction and images | missing | Text-like files are read; PDF and images are accepted and stored | PDF and Office text extraction, image understanding (vision models), antivirus hook |
+| PDF / Office extraction and images | partial | PDF, DOCX, XLSX, PPTX read with pages and sections; OCR hook (rows 111–118) | Image understanding (vision models), a real OCR engine, antivirus hook |
 | Voice, transcription, speech | missing in v2 | Legacy 1.x `ChatbotOverlay` only | v2 voice input and speech output |
 | Menu registry, navigation, authorized tools | partial | `navigate` and `ui_command` actions, sanitized, stored, run only on click through the host's `onAction` / registered `commands` (verified externally) | A declared menu registry per project, server-side authorization of tool calls, tools with server effects |
 | Conversation export, deletion, retention | verified | Export JSON/Markdown, owner deletion, file clean-up outbox, opt-in retention with activation, deletion ledger (rows 73–91) | Export or delete **all** of one user's data in one request; admin deletion; secure erase |
@@ -261,7 +281,7 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 
 **P2**
 5. **Attachments:** ~~PDF and Office text extraction~~ (done in 2.6.0); images for vision-capable models, antivirus hook.
-6. **Provider fallback** with eligibility and cooldown, and token or cost budgets.
+6. ~~**Provider fallback** with eligibility and cooldown, and token budgets.~~ Done in 2.7.0 (cost budgets remain).
 7. ~~**RAG quality:** context token budget, retrieval evaluation set.~~ Done in 2.5.0.
 8. **Operations:** admin API/UI for paused conversations; container image for the server.
 

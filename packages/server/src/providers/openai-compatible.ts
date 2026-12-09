@@ -21,7 +21,7 @@ export class OpenAICompatibleProvider implements ChatProvider {
       {
         method: "POST",
         headers: { "content-type": "application/json", accept: "text/event-stream", ...(key ? { authorization: `Bearer ${key}` } : {}) },
-        body: JSON.stringify({ ...this.extraBody, model: this.model, messages: input.messages, stream: true }),
+        body: JSON.stringify({ ...this.extraBody, model: this.model, messages: input.messages, stream: true, ...(input.maxOutputTokens ? { max_tokens: input.maxOutputTokens } : {}) }),
       },
       this.timeoutMs,
       signal,

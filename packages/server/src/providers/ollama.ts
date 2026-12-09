@@ -18,7 +18,7 @@ export class OllamaProvider implements ChatProvider {
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: this.model, messages: input.messages, stream: true, options: this.options }),
+        body: JSON.stringify({ model: this.model, messages: input.messages, stream: true, options: input.maxOutputTokens ? { ...this.options, num_predict: input.maxOutputTokens } : this.options }),
       },
       this.timeoutMs,
       signal,

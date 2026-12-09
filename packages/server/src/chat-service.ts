@@ -9,18 +9,18 @@
  * are no longer readable are replaced in model input (history.ts), and a failed permission-aware search fails the turn
  * instead of falling back to anything broader.
  */
-import { checkCitations, detectLanguage, sanitizeAction, type AttachmentRef, type ChatAction, type ChatRequest, type Citation, type CitationCheck, type Language, type StreamEvent } from "@triple-h/chatbot/protocol";
+import { checkCitations, detectLanguage, sanitizeAction, type AnsweredBy, type AttachmentRef, type ChatAction, type ChatRequest, type Citation, type CitationCheck, type Language, type StreamEvent } from "@triple-h/chatbot/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { readerOf } from "./auth/permissions.js";
 import type { Principal } from "./auth/types.js";
 import { WITHHELD_ANSWER } from "./history.js";
-import { ContextTooLargeError, DEFAULT_ANSWER_TOKENS, DEFAULT_CONTEXT_WINDOW, DEFAULT_EVIDENCE_TOKENS, planContext, type BudgetReport } from "./context-budget.js";
-import type { ProjectConfig } from "./projects.js";
-import { createProvider, ProviderError, type ChatProvider, type PromptMessage } from "./providers/index.js";
+import { ContextTooLargeError, DEFAULT_ANSWER_TOKENS, DEFAULT_CONTEXT_WINDOW, DEFAULT_EVIDENCE_TOKENS, estimateTokens, planContext, type BudgetReport } from "./context-budget.js";
+import type { ProjectConfig, ProviderConfig } from "./projects.js";
+import { createProvider, createProviderChain, ProviderError, type ChatProvider, type PromptMessage } from "./providers/index.js";
 import type { HttpRetriever } from "./rag/index.js";
 import { retrievalQuery } from "./rag/query.js";
 import { RetrievalError, type Evidence, type KnowledgeStore, type Retriever } from "./rag/types.js";
-import type { ConversationStore, Owner, Provenance, StoredAttachment, StoredMessage } from "./storage/types.js";
+import type { ConversationStore, Owner, Provenance, StoredAttachment, StoredMessage, UsageStore } from "./storage/types.js";
 
 export const MAX_MESSAGE_CHARS = 8_000;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
@@ -41,6 +41,10 @@ export interface ChatDeps {
   knowledge: KnowledgeStore;
   retrievers: { builtin?: Retriever; http: HttpRetriever };
   providerFor?: (project: ProjectConfig) => ChatProvider;
+  /** Builds each configured provider of a project's chain (tests replace real services with fakes). 2.7. */
+  providerForConfig?: (config: ProviderConfig, project: ProjectConfig) => ChatProvider;
+  /** Daily token use and budgets (2.7). Without it nothing is recorded and budgets are not checked. */
+  usage?: UsageStore;
   log: FastifyBaseLogger;
 }
 
@@ -56,6 +60,8 @@ export interface QueuedTurnResult {
   /** What the answer depends on (citations + inherited from earlier answers it was shown). */
   sourceRefs: string[];
   usage?: { inputTokens?: number; outputTokens?: number };
+  /** Which configured provider wrote the text (2.7). */
+  answeredBy?: AnsweredBy;
   finishReason?: "stop" | "length" | "cancelled";
   /** Citation markers in the answer checked against the sources given to the model (2.5). */
   citationCheck?: CitationCheck;
@@ -92,6 +98,19 @@ const RULES = [
 const NOTHING_FOUND =
   "No knowledge passages matched this message. Do not cite sources or numbers. If the answer depends on this project's documents, say that you could not find it in them.";
 
+interface GenerateResult {
+  text: string;
+  actions: ChatAction[];
+  finishReason: "stop" | "length" | "cancelled";
+  status: "complete" | "interrupted" | "error";
+  usage?: { inputTokens?: number; outputTokens?: number };
+  error?: { code: string; message: string };
+  answeredBy?: AnsweredBy;
+}
+
+/** Today as YYYY-MM-DD in UTC (budgets reset at midnight UTC). */
+export const utcDay = (d = new Date()) => d.toISOString().slice(0, 10);
+
 export const ownerOf = (p: Principal): Owner => ({ tenantId: p.tenantId, projectId: p.projectId, subject: p.subject });
 
 const KNOWLEDGE_UNAVAILABLE = "Your knowledge sources could not be searched safely right now, so no answer was generated. Try again shortly.";
@@ -101,14 +120,40 @@ export class ChatService {
 
   constructor(private readonly deps: ChatDeps) {}
 
+  /**
+   * The project's provider chain (2.7: provider, fallbacks, deadlines, cooldown), kept per project so cooldown state
+   * lasts. A test's `providerFor` replaces the whole chain, as before 2.7.
+   */
   provider(project: ProjectConfig): ChatProvider {
-    if (this.deps.providerFor) return this.deps.providerFor(project);
+    if (this.deps.providerFor && !this.deps.providerForConfig) return this.deps.providerFor(project);
     let p = this.providers.get(project.id);
     if (!p) {
-      p = createProvider(project.provider);
+      const build = this.deps.providerForConfig;
+      p = createProviderChain(project, build ? (c) => build(c, project) : (c) => createProvider(c));
       this.providers.set(project.id, p);
     }
     return p;
+  }
+
+  /** Over a daily budget? Checked before the model is called; one call can still go past it (docs/PROVIDERS.md). */
+  async budgetRefusal(project: ProjectConfig, principal: Principal): Promise<ChatError | null> {
+    const b = project.budget;
+    if (!b || !this.deps.usage) return null;
+    const day = utcDay();
+    const base = { tenantId: principal.tenantId, projectId: project.id, day };
+    if (b.dailyTokensPerUser !== undefined) {
+      const t = await this.deps.usage.totals({ ...base, subject: principal.subject });
+      if (t.inputTokens + t.outputTokens >= b.dailyTokensPerUser) {
+        return new ChatError(429, "budget_exceeded", "Your daily limit for this assistant has been reached. It resets at midnight UTC.");
+      }
+    }
+    if (b.dailyTokensPerProject !== undefined) {
+      const t = await this.deps.usage.totals(base);
+      if (t.inputTokens + t.outputTokens >= b.dailyTokensPerProject) {
+        return new ChatError(429, "budget_exceeded", "This assistant's daily limit has been reached. It resets at midnight UTC.");
+      }
+    }
+    return null;
   }
 
   /**
@@ -203,6 +248,8 @@ export class ChatService {
     const { citations } = prepared;
     if (citations.length) emit({ event: "citations", data: { citations } });
     const sourceRefs = [...new Set([...citationRefs(project, citations), ...prepared.dependsOn])];
+    const refusal = await this.budgetRefusal(project, principal);
+    if (refusal) return { text: "", citations: [], actions: [], status: "error", error: { code: refusal.code, message: refusal.message }, modelCalled: false, sourceRefs: [] };
     if (!(await beforeModelCall())) return { text: "", citations, actions: [], status: "interrupted", modelCalled: false, sourceRefs };
     const result = await this.generate(project, this.provider(project), principal, { conversationId: turn.conversationId, message, language, prepared, context: turn.context }, emit, signal);
     const citationCheck = checkCitations(result.text, citations);
@@ -219,6 +266,7 @@ export class ChatService {
       modelCalled: true,
       sourceRefs,
       usage: result.usage,
+      answeredBy: result.answeredBy,
       finishReason: result.finishReason,
       citationCheck,
       budget: prepared.budget,
@@ -292,6 +340,8 @@ export class ChatService {
     }));
     // the 1.x client sends its own history (the caller's own data); provenance "none" keeps it as given
     const prepared = await this.prepare(project, principal, { message: text, attachments: [], earlier }, signal);
+    const refusal = await this.budgetRefusal(project, principal);
+    if (refusal) throw refusal;
     const result = await this.generate(project, this.provider(project), principal, { conversationId: "", message: text, language, prepared }, (e) => {
       if (e.event === "token") onDelta?.(e.data.delta);
     }, signal);
@@ -320,6 +370,11 @@ export class ChatService {
     const actions: ChatAction[] = [];
     let finishReason: "stop" | "length" | "cancelled" = "stop";
     let usage: { inputTokens?: number; outputTokens?: number } | undefined;
+    let answeredBy: AnsweredBy | undefined;
+    const done = (r: Omit<GenerateResult, "answeredBy">): GenerateResult => {
+      this.recordUsage(project, principal, provider, answeredBy, messages, text, usage);
+      return { ...r, answeredBy };
+    };
     try {
       for await (const chunk of provider.stream(
         {
@@ -333,6 +388,7 @@ export class ChatService {
           history: p.history,
           citations: p.citations,
           context: input.context,
+          carries: { evidence: p.evidence.length > 0, attachments: p.attachments.length > 0 },
         },
         signal,
       )) {
@@ -350,20 +406,44 @@ export class ChatService {
           }
         } else if (chunk.type === "usage") {
           usage = { inputTokens: chunk.inputTokens, outputTokens: chunk.outputTokens };
+        } else if (chunk.type === "route") {
+          answeredBy = { provider: chunk.provider, model: chunk.model, fallback: chunk.fallback };
+          if (chunk.fallback || chunk.skipped.length) {
+            this.deps.log.info({ project: project.id, provider: chunk.provider, model: chunk.model, fallback: chunk.fallback, skipped: chunk.skipped }, "provider chain: answered by a fallback or skipped providers");
+          }
         } else if (chunk.type === "finish") {
           finishReason = chunk.reason;
         }
       }
     } catch (e) {
-      if (signal.aborted) return { text, actions, finishReason: "cancelled" as const, status: "interrupted" as const, usage };
+      if (signal.aborted) return done({ text, actions, finishReason: "cancelled" as const, status: "interrupted" as const, usage });
       const pe = e instanceof ProviderError ? e : new ProviderError((e as Error).message, "provider_failed", true);
       this.deps.log.error({ project: project.id, provider: provider.kind, code: pe.code, err: pe.message }, "provider failed");
       const error = { code: pe.code, message: "The model service could not answer right now." };
       emit({ event: "error", data: { ...error, retryable: pe.retryable } });
-      return { text, actions, finishReason, status: "error" as const, usage, error };
+      return done({ text, actions, finishReason, status: "error" as const, usage, error });
     }
-    if (signal.aborted) return { text, actions, finishReason: "cancelled" as const, status: "interrupted" as const, usage };
-    return { text, actions, finishReason, status: "complete" as const, usage };
+    if (signal.aborted) return done({ text, actions, finishReason: "cancelled" as const, status: "interrupted" as const, usage });
+    return done({ text, actions, finishReason, status: "complete" as const, usage });
+  }
+
+  /** Counts tokens for budgets (the provider's numbers when given, otherwise estimates). Never blocks the answer. */
+  private recordUsage(project: ProjectConfig, principal: Principal, provider: ChatProvider, answeredBy: AnsweredBy | undefined, messages: PromptMessage[], text: string, usage?: { inputTokens?: number; outputTokens?: number }) {
+    if (!this.deps.usage) return;
+    if (!answeredBy && !text) return; // no provider produced anything (for example every provider failed before answering)
+    const estimated = usage?.inputTokens === undefined || usage?.outputTokens === undefined;
+    const entry = {
+      tenantId: principal.tenantId,
+      projectId: project.id,
+      subject: principal.subject,
+      day: utcDay(),
+      provider: answeredBy?.provider ?? provider.kind,
+      model: answeredBy?.model ?? provider.model,
+      inputTokens: usage?.inputTokens ?? messages.reduce((n, m) => n + estimateTokens(m.content), 0),
+      outputTokens: usage?.outputTokens ?? estimateTokens(text),
+      estimated,
+    };
+    this.deps.usage.add(entry).catch((err: unknown) => this.deps.log.warn({ project: project.id, err: (err as Error).message }, "usage could not be recorded"));
   }
 }
 

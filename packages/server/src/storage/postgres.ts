@@ -8,10 +8,10 @@ import { rrf } from "../rag/index.js";
 import { keywordTerms } from "../rag/query.js";
 import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { publicAttachment, publicMessage } from "./memory.js";
-import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
+import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions";
+export const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions, answered_by";
 
 export class PostgresConversationStore implements ConversationStore {
   readonly persistence = { mode: "postgres", durable: true } as const;
@@ -398,7 +398,33 @@ export function createPostgresStorage(databaseUrl: string): { storage: Storage; 
     await queue.close();
     await close();
   };
-  return { storage: { conversations, knowledge: new PostgresKnowledgeStore(pool), queue, lifecycle: new PostgresLifecycleStore(pool) }, pool };
+  return { storage: { usage: new PostgresUsageStore(pool), conversations, knowledge: new PostgresKnowledgeStore(pool), queue, lifecycle: new PostgresLifecycleStore(pool) }, pool };
+}
+
+export class PostgresUsageStore implements UsageStore {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async add(e: UsageEntry): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO usage_daily (tenant_id, project_id, user_id, day, provider, model, requests, estimated_requests, input_tokens, output_tokens)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
+       ON CONFLICT (tenant_id, project_id, day, user_id, provider, model) DO UPDATE SET
+         requests = usage_daily.requests + 1,
+         estimated_requests = usage_daily.estimated_requests + EXCLUDED.estimated_requests,
+         input_tokens = usage_daily.input_tokens + EXCLUDED.input_tokens,
+         output_tokens = usage_daily.output_tokens + EXCLUDED.output_tokens`,
+      [e.tenantId, e.projectId, e.subject, e.day, e.provider, e.model ?? "", e.estimated ? 1 : 0, e.inputTokens, e.outputTokens],
+    );
+  }
+
+  async totals(q: { tenantId: string; projectId: string; day: string; subject?: string }): Promise<UsageTotals> {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(requests), 0)::int AS requests, COALESCE(SUM(input_tokens), 0)::bigint AS input, COALESCE(SUM(output_tokens), 0)::bigint AS output
+         FROM usage_daily WHERE tenant_id = $1 AND project_id = $2 AND day = $3 AND ($4::text IS NULL OR user_id = $4)`,
+      [q.tenantId, q.projectId, q.day, q.subject ?? null],
+    );
+    return { requests: rows[0].requests, inputTokens: Number(rows[0].input), outputTokens: Number(rows[0].output) };
+  }
 }
 
 type Queryable = Pick<pg.Pool, "query"> | pg.PoolClient;
@@ -425,6 +451,7 @@ export async function withAttachments(db: Queryable, rows: any[]): Promise<Store
       provenance: r.provenance,
       sourceRefs: r.source_refs ?? [],
       actions: r.actions ?? undefined,
+      ...(r.answered_by ? { answeredBy: r.answered_by } : {}),
     };
   });
 }

@@ -29,6 +29,7 @@ Every path is relative to the backend's base URL.
 | `GET /v1/health` | — | `{ status, version, protocol: "2", persistence: { mode, durable }, projects: [ids], auth: { environment, demoProjects } }` |
 | `GET /v1/projects/:id` | — | `ProjectInfo`: name, greeting, suggestions, features (`streaming`, `rag`, `attachments`, `persistence`), provider kind and model, `auth: { mode: "demo" \| "verified" }`. Never prompts, URLs or keys. Needs no credential. |
 | `GET /v1/projects/:id/me` | — | `Identity { subject, tenantId, projectId, roles, groups, method, demo }` as verified by the server |
+| `GET /v1/projects/:id/me/usage` | — | `UsageReport { day, user: { requests, inputTokens, outputTokens }, budget: { dailyTokensPerUser?, remainingForUser? } }`: the caller's own token use today (UTC), 2.7 |
 | `GET /v1/projects/:id/conversations?q=&limit=` | — | `{ conversations: Conversation[] }` for this user, newest first. `q` (2.4, at most 200 characters) searches titles and message text; `limit` 1–200, default 50 |
 | `GET /v1/projects/:id/conversations/:cid` | — | `Conversation` (2.4, owner only) |
 | `PATCH /v1/projects/:id/conversations/:cid` | `{ title }` | `Conversation` (2.4, owner only); `400 invalid_title` |
@@ -308,6 +309,21 @@ Answer (`201` when created, `200` for a repeat):
   they are removed. Without a choice the answer is `409 source_has_pending`, and nothing has changed.
 - Errors: `400 invalid_message_id | invalid_kind | invalid_source_pending | invalid_request_id | not_a_user_message`,
   `404 conversation_not_found | message_not_found` (also for other users and tenants), `409 request_conflict`.
+
+## Models, fallback and budgets (2.7)
+
+Details: [PROVIDERS.md](PROVIDERS.md).
+
+- **`Message.answeredBy`** (assistant messages, 2.7 and later): `{ provider, model?, fallback }`. `fallback: true`
+  means a backup model answered because the main one was not available. Older messages do not have it.
+- **`429 budget_exceeded`** (not retryable): the user's or the project's daily token budget is used up. It resets at
+  midnight UTC.
+  - Queued chat: the turn ends with this error.
+  - `POST …/chat` and the 1.x route: the request is refused.
+  - The model is not called.
+- **New provider error codes** (in `error` events and failed turns, retryable):
+  - `upstream_first_token_timeout` and `upstream_idle_timeout`.
+  - `no_eligible_provider` (not retryable): every configured model was skipped.
 
 ## Legacy 1.x routes
 

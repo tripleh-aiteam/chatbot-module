@@ -24,6 +24,50 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.7.0] — 2026-12-09
+
+### Models: fallback chain, native Anthropic and Gemini adapters, deadlines, budgets
+
+Details: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+#### Server
+- **Provider chain:** `fallbacks` (up to 4) after the project's provider.
+  - A fallback is tried only before the first text, never in the middle of an answer.
+  - `providerPolicy.retries` defaults to 0, so nothing is retried on its own, as before.
+  - Cooldown after repeated failures, only while another provider is available.
+  - A provider is skipped when the prompt does not fit its `contextWindow`.
+- **Local data stays local:** a remote fallback is skipped for questions that carry retrieved knowledge or
+  attachments, unless `providerPolicy.remoteFallbackWithContext` is set.
+  - `providerPolicy.localOnly` refuses to load a project with any remote provider.
+  - Every provider has a `location` (local or remote), with safe defaults per kind.
+- **Deadlines:** `timeouts.firstTokenMs` (default 120 s) and `timeouts.idleMs` (default 60 s).
+- **Native adapters `anthropic` and `gemini`.** Keys only as `env:` or `file:` references.
+  - **Tested against fake servers only.** Never checked against the real services: no keys and no spending approval.
+- **`maxOutputTokens`** per provider, passed on in each adapter's own form.
+- **Token counting and daily budgets:**
+  - `usage_daily` counts the provider's numbers, or estimates them.
+  - `budget.dailyTokensPerUser` and `budget.dailyTokensPerProject` refuse with `429 budget_exceeded` before the model
+    is called.
+  - `GET …/me/usage`.
+- **`Message.answeredBy`** records which model answered and whether it was a fallback.
+- Migration `009_providers_usage.sql`.
+- Model base URLs accept `env:` references.
+
+#### Client and React
+- `ChatClient.myUsage()`; `UsageReport` and `AnsweredBy` in the protocol.
+- The panel notes "Answered by a backup model" (en/ko) when a fallback answered.
+
+#### Fixes
+- A queued turn refused for budget now reports `429 budget_exceeded` (not retryable) instead of a retryable 502. This
+  was found while writing the tests.
+
+#### Review
+- Local review section `#providers`:
+  - project `review-providers`: the main model is a real connection failure, fallback 1 is a FAKE cloud model on the
+    fake upstream, fallback 2 is the mock;
+  - project `review-budget`.
+- An e2e "providers UI" test.
+
 ## [2.6.0] — 2026-12-09
 
 ### Reading files: PDF, Word, Excel, PowerPoint, OCR hook

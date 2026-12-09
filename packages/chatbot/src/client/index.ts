@@ -25,6 +25,7 @@ import {
   type DocumentVisibility,
   type ErrorBody,
   type Identity,
+  type UsageReport,
   type HealthResponse,
   type Message,
   type ProjectInfo,
@@ -436,6 +437,11 @@ export class ChatClient {
   /** Who the server verified this client as. */
   me(): Promise<Identity> {
     return this.json(this.projectPath("/me"));
+  }
+
+  /** The caller's own token use today (UTC) and the daily budget that applies, if any (2.7). */
+  myUsage(): Promise<UsageReport> {
+    return this.json(this.projectPath("/me/usage"));
   }
 
   /** Knowledge the caller may read (built-in store). */

@@ -192,6 +192,21 @@ export interface Message {
   status?: "complete" | "streaming" | "cancelled" | "interrupted" | "error";
   /** Actions offered with a completed answer (already sanitized; hosts still only run them on click). 2.2+. */
   actions?: ChatAction[];
+  /** Which configured model wrote this answer (2.7). `fallback`: not the project's first choice. */
+  answeredBy?: AnsweredBy;
+}
+
+export interface AnsweredBy {
+  provider: string;
+  model?: string;
+  fallback: boolean;
+}
+
+/** GET /v1/projects/:id/me/usage (2.7): the caller's token use today (UTC) and the budgets that apply. */
+export interface UsageReport {
+  day: string;
+  user: { requests: number; inputTokens: number; outputTokens: number };
+  budget: { dailyTokensPerUser?: number; remainingForUser?: number };
 }
 
 export interface Citation {
