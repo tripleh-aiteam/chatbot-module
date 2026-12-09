@@ -1,0 +1,165 @@
+# Next stage: gap analysis, plan and progress
+
+This file is the resume point for the work on branch `feat/chatbot-next-stage`. Read it first; update it after every
+stage.
+
+## Baseline (preserved)
+
+| | |
+|---|---|
+| Branch | `feat/authenticated-rag-permissions` (kept unchanged from here on) |
+| Commit | `c1ae04e` (code identical to `f7fe53f`, plus `docs/WORK_SUMMARY.md`) |
+| Version | 2.3.0 (baseline); this branch is at 2.4.0 |
+| Pull request | https://github.com/tripleh-aiteam/chatbot-module/pull/1 (draft, into `v2-platform`) |
+| Next-stage branch | `feat/chatbot-next-stage`, created from `c1ae04e`; its draft PR targets `feat/authenticated-rag-permissions` |
+
+## Status of every requirement (inspected in code on 9 Dec 2026)
+
+Status: **Verified** (a test or check proves it) · **Partial** (works with a stated gap) · **Missing** · **Optional**.
+Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [external consumer].
+
+### A. Chat UI
+
+| Requirement | Status before this stage | Evidence / gap |
+|---|---|---|
+| Safe Markdown, tables, code blocks | Missing | Answers are plain text (`whiteSpace: pre-wrap`) |
+| Copy answer / copy code with feedback | Missing | — |
+| Edit a sent message without rewriting history | Missing | Only waiting (queued) messages can be edited |
+| Deliberate regenerate / retry | Partial | Retry/Skip for failed or interrupted answers only |
+| Conversation list, search, rename | Partial | Server lists conversations; no UI, no search, no rename |
+| Full-page, sidebar, inline, floating layouts | Partial | Inline panel and floating widget only |
+| Responsive desktop/mobile | Partial | Widget uses `min()` sizing; no mobile full-screen |
+| Light/dark themes, scoped tokens, branding | Partial | `primaryColor`, `radius`, `fontFamily`; colours hard-coded |
+| Replaceable UI components | Missing | `headerExtra` only |
+| Keyboard, visible focus, reduced motion, Korean IME | Partial | IME-safe Enter in the composer; no focus styles; no reduced-motion rules |
+| English/Korean strings | Verified | All existing strings in en/ko |
+| External images blocked; no generated HTML/JS | Verified | Text rendering only; `script` action removed in 2.0 |
+
+### B. RAG evidence and evaluation
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Permission filter before ranking, revocation, provenance | Verified [mock/adapter] | `permissions.test.ts`, `history.test.ts` |
+| Full evidence for the model separate from previews | Partial | Chunk text goes to the model; previews are the same chunk text |
+| Model-aware token budgeting (context + answer) | Missing | `topK` and history count only |
+| Citation-number validation | Missing | Numbers in the answer are not checked against the sources |
+| Source locations (page/section) | Missing | Title and URL only |
+| Follow-up retrieval | Partial | The query is the latest message only |
+| Missing / conflicting evidence behaviour | Missing | No explicit instruction or detection |
+| Current-version handling | Partial | Re-upload replaces a document's chunks; no version field |
+| Safe (re)indexing, per-record failure isolation | Partial | Single-document upsert; no batch reindex |
+| Evaluation set (dev + held-out, en/ko, …) and metrics | Missing | — |
+
+### C. Files
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Text, Markdown, CSV, JSON, HTML | Verified [mock/adapter] | `extractText` |
+| PDF, DOCX, spreadsheets | Missing | Stored, not read |
+| Image OCR | Missing | — |
+| Page/section metadata, processing states, truncation warnings | Missing | Silent cut at 20,000 characters |
+| MIME/content validation, limits | Partial | Declared type allowlist and size limit; content not sniffed |
+| Temporary vs persistent sources | Partial | Attachments vs documents exist; no expiry for attachments' extracted text beyond 2.3 retention |
+
+### D. Providers
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Ollama | Verified [real local model] | `npm run test:live` |
+| OpenAI | Partial [mock/adapter] | `openai-compatible` against a fake gateway; never a real cloud call |
+| Anthropic, Gemini native | Missing | — |
+| Capability-aware selection, fallback chains, cooldown, budgets, usage | Missing | Run deadline and Retry only |
+
+### E. Application awareness and actions
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Navigation and UI commands, run only on click | Verified [external consumer] | `sanitizeAction`, `onAction`, `commands` |
+| Menu registry, current-page context | Partial | `context()` is sent but not structured or documented as a registry |
+| Validated structured-data tools, permission checks, exact-parameter confirmation | Missing | — |
+| Re-check permission on click (restored answers too) | Missing | Actions are re-sanitized on read, not re-authorized |
+
+### F. Voice (v2)
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Recording, transcription, editable transcript, playback, Stop speaking | Missing in v2 | Legacy 1.x overlay only |
+
+### G. Operations
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Shared rate limit across processes | Missing | In-process limiter |
+| Cross-process answer updates | Partial | Other processes see text through ~1.5 s polling |
+| Health / metrics | Partial | `/v1/health`, logs; no metrics |
+| Backup (DB + files), isolated restore, ledger re-apply | Partial | Ledger re-apply tested at DB level; no `pg_dump` + files test |
+| User-level export/delete | Missing | Per conversation only |
+| Server container image | Missing | — |
+| Dev runner notices API crash | Missing | `tsx watch` crash is not reported |
+
+## Plan (in order)
+
+1. **Stage A: chat UI.**
+   - Safe Markdown renderer (no HTML, images blocked by default), code blocks, tables.
+   - Copy answer and copy code with feedback.
+   - Branch-on-edit and regenerate-as-branch (server endpoint plus client).
+   - Conversation list with search and rename.
+   - Layouts (inline, full page, sidebar, floating) and responsive behaviour.
+   - Theme tokens (light/dark/auto) and replaceable components.
+   - Accessibility and IME handling, en/ko strings.
+   - Review sections `#messages` and `#layouts`.
+2. **Stage B: RAG.**
+   - Token budget, citation validation, locations, follow-up query, missing/conflict instructions.
+   - Evaluation set and runner, with separate retrieval and answer metrics.
+3. **Stage C: files.** PDF/DOCX/XLSX/CSV extraction with states, limits and warnings; optional OCR hook.
+4. **Stage D: providers.** Native OpenAI/Anthropic/Gemini adapters, capability model, fallback chain, cooldown,
+   budgets and usage.
+5. **Stage E: actions.** Menu registry, page context, server tools with validation, permission checks and
+   confirmation.
+6. **Stage F: voice.** Recording, pluggable transcription, editable transcript, speech playback.
+7. **Stage G: operations.** Shared rate limit, metrics, backup/restore test, user-level data requests, container,
+   dev-runner crash detection.
+
+## Decisions taken in this stage
+
+- **Editing a sent message creates a new conversation branch.**
+  - The new conversation gets copies of every message before the edited one, then the edited text is sent there.
+  - The original conversation is never changed.
+  - If the original still has waiting messages, the user must choose to keep them (they keep running in the
+    original) or cancel them. Nothing moves silently.
+- **Regenerate also branches:** the same question is sent again in a new branch, so the earlier answer stays.
+
+## Progress
+
+| Stage | Status | Version | Commit |
+|---|---|---|---|
+| A: chat UI | done | 2.4.0 | see `git log --oneline` on this branch ("Stage A") |
+| B: RAG evidence and evaluation | next | — | — |
+
+### Stage A results (9 Dec 2026)
+
+What was built: safe Markdown and code blocks, copy, edit and regenerate as branches (new conversation; the original
+never changes), conversation list with search and rename, inline / full-page / sidebar / floating layouts, light /
+dark / auto themes as scoped tokens, replaceable components, focus and reduced-motion styles, en/ko strings.
+Checklist rows 92–100.
+
+Checks run on the branch (all [mock/adapter]: mock model, fictional users; no real model or cloud call):
+
+| Check | Result |
+|---|---|
+| typecheck (all workspaces) | passed |
+| unit + integration, memory mode | 186 passed, 18 skipped (opt-in live and PostgreSQL-only tests) |
+| unit + integration, PostgreSQL | 197 passed, 6 skipped |
+| build | passed |
+| e2e, memory storage | 21 passed (includes the new `#messages` and `#layouts` review sections) |
+| e2e, PostgreSQL storage | 21 passed |
+| pack:check | passed (2.4.0 tarballs, both `private: true`) |
+| external:check (fictional apps installing the tarballs) | headless 23/23, browser 12/12 (React 18, React 19, plain HTML). These apps do not yet exercise the new 2.4 controls, so rows 92–100 are not labelled [external consumer] |
+
+Notes for whoever resumes:
+- The first PostgreSQL run had 1 unit and 2 e2e failures:
+  - The unit failure was a real test problem. A migration test read old-schema records through the current store.
+    It now migrates fully before doing that, and every assertion is kept.
+  - The e2e failures came from the local dev stack (`npm run dev`), which was running on the same database. Its
+    queue worker claimed the test's items. **Stop `npm run dev` before running `npm run verify`.**
+- The baseline (2.3.0) totals were not kept in this file; they are in docs/WORK_SUMMARY.md §9.

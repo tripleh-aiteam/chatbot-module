@@ -9,7 +9,7 @@
  */
 import pg from "pg";
 import { QUEUE_CHANNEL, ITEM_COLS, toItem } from "../queue/postgres.js";
-import { MSG_COLS, toConversation, withAttachments } from "../storage/postgres.js";
+import { CONV_COLS, MSG_COLS, toConversation, withAttachments } from "../storage/postgres.js";
 import type { Owner } from "../storage/types.js";
 import {
   UUID,
@@ -168,7 +168,7 @@ export class PostgresLifecycleStore implements LifecycleStore {
     // one consistent view: a concurrent deletion either happened before (null) or after (complete export)
     return this.tx(async (c) => {
       const conv = (
-        await c.query("SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4", [
+        await c.query(`SELECT ${CONV_COLS} FROM conversations WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4`, [
           cid,
           owner.tenantId,
           owner.projectId,

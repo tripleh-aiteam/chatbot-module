@@ -11,6 +11,7 @@
  *   handle.unmount();
  *
  * Auto-mount with tokens: data-token-function="myGetChatbotToken" names a global function with the same signature.
+ * Other attributes: data-theme="light|dark|auto", data-layout="inline|fullpage|sidebar" (panel mode), data-language.
  *
  * Only public configuration goes here. Never place server keys or long-lived credentials in a page.
  */
@@ -18,6 +19,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { ChatPanel } from "../react/ChatPanel.js";
 import { ChatWidget } from "../react/ChatWidget.js";
 import type { TokenProvider } from "../client/index.js";
+import type { ChatTheme } from "../react/theme.js";
 import type { ChatAction } from "../protocol/index.js";
 
 export interface EmbedOptions {
@@ -43,6 +45,16 @@ export interface EmbedOptions {
   conversationControls?: boolean;
   /** Receives an export before the browser downloads it; return true to handle it yourself. 2.3+. */
   onExport?: (file: { filename: string; contentType: string; text: string }) => boolean | void;
+  /** Full theme (mode light/dark/auto, tokens, radius, font). primaryColor above still works. 2.4+. */
+  theme?: ChatTheme;
+  /** Panel mode only: "inline" (default), "fullpage" or "sidebar". 2.4+. */
+  layout?: "inline" | "fullpage" | "sidebar";
+  /** Conversation list (search, open, rename). Default true. 2.4+. */
+  conversationList?: boolean;
+  /** Copy, Edit and New answer buttons. Default true. 2.4+. */
+  messageControls?: boolean;
+  /** Return true to load an image in answers. Default: external images are never loaded. 2.4+. */
+  allowImage?: (src: string) => boolean;
 }
 
 export interface EmbedHandle {
@@ -83,13 +95,16 @@ export function mount(options: EmbedOptions): EmbedHandle {
     onAuthRequired: options.onAuthRequired,
     language: options.language,
     title: options.title,
-    theme: options.primaryColor ? { primaryColor: options.primaryColor } : undefined,
+    theme: options.theme || options.primaryColor ? { ...options.theme, ...(options.primaryColor ? { primaryColor: options.primaryColor } : {}) } : undefined,
     onAction: options.onAction,
     commands: options.commands,
     conversationControls: options.conversationControls,
     onExport: options.onExport,
+    conversationList: options.conversationList,
+    messageControls: options.messageControls,
+    allowImage: options.allowImage,
   };
-  root.render(mode === "panel" ? <ChatPanel {...common} style={{ height: "100%" }} /> : <ChatWidget {...common} />);
+  root.render(mode === "panel" ? <ChatPanel {...common} layout={options.layout} style={{ height: "100%" }} /> : <ChatWidget {...common} />);
   return {
     unmount() {
       root.unmount();
@@ -106,7 +121,7 @@ declare global {
 }
 
 if (typeof window !== "undefined") {
-  window.TripleHChatbot = { mount, version: "2.3.0" };
+  window.TripleHChatbot = { mount, version: "2.4.0" };
   const script = document.currentScript as HTMLScriptElement | null;
   const baseUrl = script?.dataset.baseUrl;
   const projectId = script?.dataset.projectId;
@@ -122,6 +137,8 @@ if (typeof window !== "undefined") {
         target: script.dataset.target,
         primaryColor: script.dataset.primaryColor,
         title: script.dataset.title,
+        theme: ["light", "dark", "auto"].includes(script.dataset.theme ?? "") ? { mode: script.dataset.theme as "light" | "dark" | "auto" } : undefined,
+        layout: ["inline", "fullpage", "sidebar"].includes(script.dataset.layout ?? "") ? (script.dataset.layout as "inline" | "fullpage" | "sidebar") : undefined,
       });
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go, { once: true });
     else go();

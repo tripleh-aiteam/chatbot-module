@@ -7,7 +7,7 @@ import { PostgresQueueStore } from "../queue/postgres.js";
 import { rrf } from "../rag/index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { publicAttachment, publicMessage } from "./memory.js";
-import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
+import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions";
@@ -24,18 +24,18 @@ export class PostgresConversationStore implements ConversationStore {
       const { rows } = await this.pool.query(
         `INSERT INTO conversations (tenant_id, project_id, user_id, title, client_request_id) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant_id, project_id, user_id, client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING
-         RETURNING id, project_id, title, created_at, updated_at`,
+         RETURNING ${CONV_COLS}`,
         params,
       );
       if (rows[0]) return toConversation(rows[0]);
       const again = await this.pool.query(
-        "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 AND client_request_id = $4",
+        `SELECT ${CONV_COLS} FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 AND client_request_id = $4`,
         [owner.tenantId, owner.projectId, owner.subject, clientRequestId],
       );
       return toConversation(again.rows[0]);
     }
     const { rows } = await this.pool.query(
-      "INSERT INTO conversations (tenant_id, project_id, user_id, title) VALUES ($1, $2, $3, $4) RETURNING id, project_id, title, created_at, updated_at",
+      `INSERT INTO conversations (tenant_id, project_id, user_id, title) VALUES ($1, $2, $3, $4) RETURNING ${CONV_COLS}`,
       params.slice(0, 4),
     );
     return toConversation(rows[0]);
@@ -44,18 +44,109 @@ export class PostgresConversationStore implements ConversationStore {
   async getConversation(owner: Owner, id: string): Promise<Conversation | null> {
     if (!UUID.test(id)) return null;
     const { rows } = await this.pool.query(
-      "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4",
+      `SELECT ${CONV_COLS} FROM conversations WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4`,
       [id, owner.tenantId, owner.projectId, owner.subject],
     );
     return rows[0] ? toConversation(rows[0]) : null;
   }
 
-  async listConversations(owner: Owner, limit = 50): Promise<Conversation[]> {
+  async listConversations(owner: Owner, limit = 50, query?: string): Promise<Conversation[]> {
+    const pattern = query ? `%${escapeLike(query)}%` : null;
+    // a search matches the title or the stored text of the owner's own user/assistant messages
     const { rows } = await this.pool.query(
-      "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 ORDER BY updated_at DESC LIMIT $4",
-      [owner.tenantId, owner.projectId, owner.subject, limit],
+      `SELECT ${CONV_COLS} FROM conversations c
+        WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3
+          AND ($5::text IS NULL OR c.title ILIKE $5 OR EXISTS (
+                SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.role IN ('user', 'assistant') AND m.content ILIKE $5))
+        ORDER BY updated_at DESC LIMIT $4`,
+      [owner.tenantId, owner.projectId, owner.subject, limit, pattern],
     );
     return rows.map(toConversation);
+  }
+
+  async renameConversation(owner: Owner, id: string, title: string): Promise<Conversation | null> {
+    if (!UUID.test(id)) return null;
+    // a rename is not conversation activity: updated_at (the retention clock) is left alone
+    const { rows } = await this.pool.query(
+      `UPDATE conversations SET title = $5 WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4 RETURNING ${CONV_COLS}`,
+      [id, owner.tenantId, owner.projectId, owner.subject, title],
+    );
+    return rows[0] ? toConversation(rows[0]) : null;
+  }
+
+  async branchConversation(owner: Owner, input: BranchInput): Promise<BranchResult> {
+    if (!UUID.test(input.sourceId) || !UUID.test(input.fromMessageId)) return { error: "not_found" };
+    const client = await this.pool.connect();
+    let released = false;
+    try {
+      await client.query("BEGIN");
+      // lock order as in lifecycle/postgres.ts: conversations row -> attachments. FOR SHARE blocks a concurrent
+      // deletion of the original until the copies are committed (it then keeps the shared attachments).
+      const src = await client.query(`SELECT ${CONV_COLS} FROM conversations WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND user_id = $4 FOR SHARE`, [
+        input.sourceId,
+        owner.tenantId,
+        owner.projectId,
+        owner.subject,
+      ]);
+      if (!src.rows[0]) return await rollback(client, { error: "not_found" });
+      const target = await client.query(`SELECT ${MSG_COLS} FROM messages WHERE id = $1 AND conversation_id = $2`, [input.fromMessageId, input.sourceId]);
+      if (!target.rows[0]) return await rollback(client, { error: "message_not_found" });
+      if (target.rows[0].role !== "user") return await rollback(client, { error: "not_a_user_message" });
+      const [source] = await withAttachments(client, target.rows);
+      if (input.clientRequestId) {
+        const existing = await client.query(`SELECT ${CONV_COLS} FROM conversations WHERE tenant_id = $1 AND project_id = $2 AND user_id = $3 AND client_request_id = $4`, [
+          owner.tenantId,
+          owner.projectId,
+          owner.subject,
+          input.clientRequestId,
+        ]);
+        if (existing.rows[0]) {
+          const c = toConversation(existing.rows[0]);
+          await client.query("COMMIT");
+          if (c.branchedFrom?.conversationId !== input.sourceId || c.branchedFrom.messageId !== input.fromMessageId) return { error: "request_conflict" };
+          const n = await this.pool.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1", [c.id]);
+          return { conversation: c, copied: n.rows[0].n, source: { content: source.content, attachments: source.attachments ?? [] }, created: false };
+        }
+      }
+      const ids = (
+        await client.query<{ id: string }>(
+          "SELECT DISTINCT unnest(attachment_ids) AS id FROM messages WHERE conversation_id = $1 AND created_at < $2",
+          [input.sourceId, target.rows[0].created_at],
+        )
+      ).rows.map((r) => r.id);
+      if (ids.length) await client.query("SELECT id FROM attachments WHERE id = ANY($1::uuid[]) ORDER BY id FOR KEY SHARE", [ids]);
+      const created = await client.query(
+        `INSERT INTO conversations (tenant_id, project_id, user_id, title, client_request_id, branched_from_conversation_id, branched_from_message_id, branch_kind)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (tenant_id, project_id, user_id, client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING
+         RETURNING ${CONV_COLS}`,
+        [owner.tenantId, owner.projectId, owner.subject, input.title, input.clientRequestId ?? null, input.sourceId, input.fromMessageId, input.kind],
+      );
+      if (!created.rows[0]) {
+        // the same request ran at the same moment and won: answer with its branch
+        await client.query("ROLLBACK");
+        client.release();
+        released = true;
+        return this.branchConversation(owner, input);
+      }
+      const conversation = toConversation(created.rows[0]);
+      // copies keep their order and their dependencies (provenance, source_refs), so revocation still applies to them;
+      // an answer that was somehow still marked streaming is copied as interrupted (it can never finish in the branch)
+      const copied = await client.query(
+        `INSERT INTO messages (conversation_id, role, content, citations, attachment_ids, status, provenance, source_refs, actions, created_at)
+         SELECT $1, role, content, citations, attachment_ids, CASE WHEN status = 'streaming' THEN 'interrupted' ELSE status END,
+                provenance, source_refs, actions, created_at
+           FROM messages WHERE conversation_id = $2 AND created_at < $3 ORDER BY created_at`,
+        [conversation.id, input.sourceId, target.rows[0].created_at],
+      );
+      await client.query("COMMIT");
+      return { conversation, copied: copied.rowCount ?? 0, source: { content: source.content, attachments: source.attachments ?? [] }, created: true };
+    } catch (e) {
+      if (!released) await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      if (!released) client.release();
+    }
   }
 
   async addMessage(m: NewMessage): Promise<Message> {
@@ -310,8 +401,22 @@ function toVector(v: number[]): string {
   return `[${v.map((x) => (Number.isFinite(x) ? x : 0)).join(",")}]`;
 }
 
+export const CONV_COLS = "id, project_id, title, created_at, updated_at, branched_from_conversation_id, branched_from_message_id, branch_kind";
+
 export function toConversation(r: any): Conversation {
-  return { id: r.id, projectId: r.project_id, title: r.title, createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString() };
+  const c: Conversation = { id: r.id, projectId: r.project_id, title: r.title, createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString() };
+  if (r.branched_from_conversation_id) c.branchedFrom = { conversationId: r.branched_from_conversation_id, messageId: r.branched_from_message_id, kind: r.branch_kind };
+  return c;
+}
+
+/** Escape LIKE wildcards so a search for "50%" or "a_b" matches those characters literally. */
+export function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+async function rollback<T>(client: pg.PoolClient, value: T): Promise<T> {
+  await client.query("ROLLBACK");
+  return value;
 }
 
 function toDocument(r: any): StoredDocument {

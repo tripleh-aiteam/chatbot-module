@@ -60,6 +60,7 @@ export function mockReply(input: ProviderInput): string {
   } else {
     lines.push(ko ? `${name} 도우미의 모의 응답입니다. 질문: "${q}"` : `Mock reply from the ${name} assistant. You asked: "${q}"`);
   }
+  if (/\bmarkdown\b|마크다운/i.test(q)) lines.push(MARKDOWN_SAMPLE);
   if (/\blong\b|길게/i.test(q)) {
     // a predictable long answer, useful for trying Stop and scrolling
     for (let i = 1; i <= 8; i++) lines.push(ko ? `${i}. 긴 답변을 시험하기 위한 고정된 문장입니다.` : `${i}. This is a fixed sentence that makes the answer long enough to try Stop and scrolling.`);
@@ -77,6 +78,34 @@ export function mockReply(input: ProviderInput): string {
   lines.push(ko ? "(결정적 모의 공급자: 실제 모델을 호출하지 않았습니다.)" : "(Deterministic mock provider: no model was called.)");
   return lines.join("\n");
 }
+
+/**
+ * Fixed Markdown answer (ask for "markdown"): headings, emphasis, a table, a code block, a safe link, and content that
+ * must stay inert (raw HTML, a javascript: link, an external image). Lets reviewers see the safe renderer at work.
+ */
+export const MARKDOWN_SAMPLE = [
+  "## Formatting sample",
+  "",
+  "**Bold**, *italic*, ~~strikethrough~~ and `inline code`. 한국어 **굵게**.",
+  "",
+  "| Item | Qty | Price |",
+  "|:-----|----:|:-----:|",
+  "| Kettle | 2 | 39.00 |",
+  "| Filter | 10 | 4.50 |",
+  "",
+  "```ts",
+  "const total = 2 * 39 + 10 * 4.5;",
+  "console.log(total);",
+  "```",
+  "",
+  "1. First step",
+  "2. Second step",
+  "   - a nested note",
+  "",
+  "> A quoted line.",
+  "",
+  "A safe link: [example.com](https://example.com). Inert: <script>alert('x')</script> [bad link](javascript:alert(1)) ![external image](https://images.example.com/chart.png)",
+].join("\n");
 
 function mockActions(input: ProviderInput): unknown[] {
   const out: unknown[] = [];

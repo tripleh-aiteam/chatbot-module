@@ -17,6 +17,8 @@ interface Call {
   failWith: (e: Error) => void;
 }
 
+const MD_ANSWER = "## Plan\n\n**Bold** step with `code`.\n\n| Item | Qty |\n|:--|--:|\n| Kettle | 2 |\n\n```ts\nconst total = 2;\n```\n\n<script>window.__pwned = 1</script> [bad](javascript:alert(1)) ![logo](https://cdn.example.com/x.png)";
+
 /** A provider whose answers wait until the test releases (or fails) them. */
 function gatedProvider() {
   const calls: Call[] = [];
@@ -30,6 +32,10 @@ function gatedProvider() {
         failWith = rej;
       });
       calls.push({ query: input.query, conversationId: input.conversationId, release, failWith });
+      if (input.query.includes("[md]")) {
+        yield { type: "text", delta: MD_ANSWER };
+        return;
+      }
       yield { type: "text", delta: `answer to ${input.query}` };
       if (input.query.includes("[actions]")) {
         yield { type: "action", action: { type: "navigate", to: "/reports", label: "Open reports" } };
@@ -129,7 +135,7 @@ describe("ChatPanel with the server queue", () => {
     await act(async () => g.calls[2].release());
     await waitFor(() => expect(assistantStatuses()).toEqual(["complete", "complete", "complete"]), { timeout: 4000 });
     expect(screen.queryByTestId("chatbot-queue")).toBeNull();
-    expect(screen.getAllByTestId("chatbot-turn-user").map((e) => e.textContent)).toEqual(["first", "second", "third"]);
+    expect(screen.getAllByTestId("chatbot-turn-user").map((e) => within(e).getByTestId("chatbot-message-text").textContent)).toEqual(["first", "second", "third"]);
   });
 
   it("edit changes what is answered; a removed message is never answered", async () => {
@@ -430,5 +436,195 @@ describe("ChatPanel conversation export and deletion", () => {
     render(panel(freshUser(), { conversationControls: false }));
     await screen.findByText("Hello from the demo");
     expect(screen.queryByTestId("chatbot-conversation-menu")).toBeNull();
+  });
+});
+
+describe("ChatPanel answers, copy, edit and branches, conversation list (2.4)", () => {
+  const userTurns = (scope = screen) => scope.queryAllByTestId("chatbot-turn-user").map((e) => within(e).getByTestId("chatbot-message-text").textContent);
+  async function answered(text: string, n: number) {
+    await type(text);
+    await waitCalls(n);
+    g.calls[n - 1].release();
+    await waitFor(() => expect(assistantStatuses().filter((x) => x === "complete")).toHaveLength(assistantStatuses().length), { timeout: 4000 });
+  }
+
+  it("renders answers as safe Markdown (tables, code) and never runs HTML; external images stay blocked", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await type("[md] format please");
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+    const answer = screen.getByTestId("chatbot-turn-assistant");
+    expect(answer.querySelector("h4")?.textContent).toBe("Plan");
+    expect(answer.querySelector("strong")?.textContent).toBe("Bold");
+    expect(answer.querySelector("table th")?.textContent).toBe("Item");
+    expect(within(answer).getByTestId("chatbot-code-block").textContent).toContain("const total = 2;");
+    expect(answer.querySelector("script, img, iframe")).toBeNull();
+    expect(answer.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(within(answer).getByTestId("chatbot-image-blocked").textContent).toContain("https://cdn.example.com/x.png");
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
+  it("copy says whether it worked: success through the Clipboard API, failure when the browser refuses", async () => {
+    const writes: string[] = [];
+    const nav = navigator as unknown as { clipboard?: { writeText: (t: string) => Promise<void> } };
+    const original = nav.clipboard;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void writes.push(t) } });
+    try {
+      render(panel(freshUser()));
+      await screen.findByText("Hello from the demo");
+      await type("[md] copy me");
+      await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("chatbot-copy-code"));
+      });
+      expect(writes).toEqual(["const total = 2;"]);
+      expect(screen.getByTestId("chatbot-copy-code").getAttribute("data-state")).toBe("copied");
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("chatbot-copy-answer"));
+      });
+      expect(writes[1]).toContain("| Kettle | 2 |");
+      // refused: no Clipboard API permission and no execCommand fallback
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => Promise.reject(new Error("denied")) } });
+      const exec = document.execCommand;
+      (document as unknown as { execCommand: unknown }).execCommand = () => false;
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("chatbot-copy-answer"));
+      });
+      (document as unknown as { execCommand: unknown }).execCommand = exec;
+      expect(screen.getByTestId("chatbot-copy-answer").getAttribute("data-state")).toBe("failed");
+      expect(screen.getByText(/Copy failed/)).toBeTruthy();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
+    }
+  });
+
+  it("editing a sent message creates a branch; the original keeps its history and can be opened again", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await answered("first", 1);
+    await answered("second", 2);
+    await waitFor(() => expect(userTurns()).toEqual(["first", "second"]));
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-edit-message")).toHaveLength(2));
+    const originalId = localStorage.getItem(Object.keys(localStorage).find((k) => k.endsWith(":conversation"))!);
+    const second = screen.getAllByTestId("chatbot-turn-user")[1];
+    fireEvent.click(within(second).getByTestId("chatbot-edit-message"));
+    fireEvent.change(screen.getByTestId("chatbot-message-edit-input"), { target: { value: "second, edited" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-message-edit-send"));
+    });
+    await waitCalls(3);
+    expect(queries()[2]).toBe("second, edited");
+    g.calls[2].release();
+    await waitFor(() => expect(userTurns()).toEqual(["first", "second, edited"]), { timeout: 4000 });
+    expect(screen.getByTestId("chatbot-branch-banner").getAttribute("data-kind")).toBe("edit");
+    expect(localStorage.getItem(Object.keys(localStorage).find((k) => k.endsWith(":conversation"))!)).not.toBe(originalId);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-open-original"));
+    });
+    await waitFor(() => expect(userTurns()).toEqual(["first", "second"]), { timeout: 4000 });
+    expect(screen.queryByTestId("chatbot-branch-banner")).toBeNull();
+  });
+
+  it("New answer branches at the question; waiting messages need a decision (keep or cancel), never move silently", async () => {
+    const user = freshUser();
+    render(panel(user));
+    await screen.findByText("Hello from the demo");
+    await answered("question one", 1);
+    await type("held answer");
+    await waitCalls(2);
+    await type("still waiting");
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-queued-item")).toHaveLength(1));
+    await act(async () => {
+      fireEvent.click(screen.getAllByTestId("chatbot-regenerate")[0]);
+    });
+    const decision = await screen.findByTestId("chatbot-branch-decision");
+    expect(decision.textContent).toMatch(/1 message\(s\) are still waiting/);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-branch-keep"));
+    });
+    await waitCalls(3);
+    expect(queries()[2]).toBe("question one");
+    g.calls[2].release();
+    await waitFor(() => expect(screen.getByTestId("chatbot-branch-banner").getAttribute("data-kind")).toBe("regenerate"));
+    await waitFor(() => expect(userTurns()).toEqual(["question one"]));
+    expect(screen.queryByTestId("chatbot-queue")).toBeNull(); // the branch has no waiting messages of its own
+    // the original still holds the waiting message
+    // (app.inject: no extra sockets that would keep the test server open)
+    const { conversations } = (await app.inject({ url: "/v1/projects/demo/conversations", headers: { "x-chatbot-user": user } })).json();
+    const original = conversations.find((c: { branchedFrom?: unknown }) => !c.branchedFrom);
+    const q = (await app.inject({ url: `/v1/projects/demo/conversations/${original.id}/queue`, headers: { "x-chatbot-user": user } })).json();
+    expect(q.pending.map((i: { content: string }) => i.content)).toEqual(["still waiting"]);
+    // tidy up: the kept message would otherwise start after this test's answers are released and wait forever
+    await app.inject({ method: "POST", url: `/v1/projects/demo/conversations/${original.id}/queue/clear`, headers: { "x-chatbot-user": user }, payload: {} });
+  });
+
+  it("lists, searches, renames and opens conversations", async () => {
+    render(panel(freshUser()));
+    await screen.findByText("Hello from the demo");
+    await answered("about kettles", 1);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-new-chat"));
+    });
+    await answered("about trains", 2);
+    fireEvent.click(screen.getByTestId("chatbot-conversations-toggle"));
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-conversation-item")).toHaveLength(2));
+    fireEvent.change(screen.getByTestId("chatbot-conversation-search"), { target: { value: "KETTLE" } });
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-conversation-item")).toHaveLength(1), { timeout: 3000 });
+    const item = screen.getByTestId("chatbot-conversation-item");
+    fireEvent.click(within(item).getByTestId("chatbot-conversation-rename"));
+    const box = screen.getByTestId("chatbot-conversation-rename-input");
+    fireEvent.change(box, { target: { value: "Kettle research" } });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229, isComposing: true }); // Korean IME still composing: not saved
+    expect(screen.queryByTestId("chatbot-conversation-rename-input")).not.toBeNull();
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByTestId("chatbot-conversation-open").textContent).toContain("Kettle research"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-conversation-open"));
+    });
+    await waitFor(() => expect(userTurns()).toEqual(["about kettles"]));
+    expect(screen.queryByTestId("chatbot-conversations-drawer")).toBeNull();
+    expect(screen.getByTestId("chatbot-conversation-title").textContent).toBe("Kettle research");
+  });
+
+  it("themes and layouts are attributes on the panel; Enter during IME composition does not send", async () => {
+    render(panel(freshUser(), { theme: { mode: "dark", tokens: { primary: "#00AA88" } }, layout: "fullpage", language: "ko" }));
+    await screen.findByText("Hello from the demo");
+    const root = screen.getByTestId("chatbot-panel");
+    expect(root.getAttribute("data-theme")).toBe("dark");
+    expect(root.getAttribute("data-layout")).toBe("fullpage");
+    expect(root.getAttribute("lang")).toBe("ko");
+    expect(root.style.getPropertyValue("--thcb-bg")).toBe("#15171C");
+    expect(screen.getByTestId("chatbot-conversations")).toBeTruthy(); // full page: the list is a column
+    const input = screen.getByTestId("chatbot-input");
+    fireEvent.change(input, { target: { value: "한글 입력" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229, isComposing: true });
+    await sleep(100);
+    expect(g.calls).toHaveLength(0);
+    await act(async () => {
+      fireEvent.keyDown(input, { key: "Enter" });
+    });
+    await waitCalls(1);
+  });
+
+  it("the host can replace the empty state, the answer renderer and add a logo", async () => {
+    render(
+      panel(freshUser(), {
+        logo: <span data-testid="host-logo">LOGO</span>,
+        components: {
+          EmptyState: ({ greeting }: { greeting?: string }) => <div data-testid="host-empty">{greeting} (host)</div>,
+          Markdown: ({ text }: { text: string }) => <div data-testid="host-markdown">{text.toUpperCase()}</div>,
+        },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("host-empty").textContent).toBe("Hello from the demo (host)"));
+    expect(screen.getByTestId("host-logo")).toBeTruthy();
+    await type("custom parts");
+    await waitCalls(1);
+    await act(async () => g.calls[0].release());
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+    expect(screen.getByTestId("host-markdown").textContent).toContain("ANSWER TO CUSTOM PARTS");
+    expect(screen.queryByTestId("host-empty")).toBeNull();
   });
 });

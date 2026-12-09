@@ -29,7 +29,10 @@ Every path is relative to the backend's base URL.
 | `GET /v1/health` | — | `{ status, version, protocol: "2", persistence: { mode, durable }, projects: [ids], auth: { environment, demoProjects } }` |
 | `GET /v1/projects/:id` | — | `ProjectInfo`: name, greeting, suggestions, features (`streaming`, `rag`, `attachments`, `persistence`), provider kind and model, `auth: { mode: "demo" \| "verified" }`. Never prompts, URLs or keys. Needs no credential. |
 | `GET /v1/projects/:id/me` | — | `Identity { subject, tenantId, projectId, roles, groups, method, demo }` as verified by the server |
-| `GET /v1/projects/:id/conversations` | — | `{ conversations: Conversation[] }` for this user |
+| `GET /v1/projects/:id/conversations?q=&limit=` | — | `{ conversations: Conversation[] }` for this user, newest first. `q` (2.4, at most 200 characters) searches titles and message text; `limit` 1–200, default 50 |
+| `GET /v1/projects/:id/conversations/:cid` | — | `Conversation` (2.4, owner only) |
+| `PATCH /v1/projects/:id/conversations/:cid` | `{ title }` | `Conversation` (2.4, owner only); `400 invalid_title` |
+| `POST /v1/projects/:id/conversations/:cid/branch` | `ConversationBranchRequest` | `201`/`200 ConversationBranchResponse` (2.4); see [Conversation branches](#conversation-branches-24) |
 | `POST /v1/projects/:id/conversations` | `{ title?, clientRequestId? }` | `201 Conversation`. With `clientRequestId`, a repeat returns the same conversation (`200`). |
 | `GET /v1/projects/:id/conversations/:cid/messages` | — | `{ messages: Message[] }`, oldest first; `404` if the conversation belongs to someone else |
 | `GET /v1/projects/:id/conversations/:cid/export?format=json\|markdown` | — | The conversation as a download (2.3, owner only); see [Export and deletion](#export-and-deletion-23) |
@@ -268,6 +271,38 @@ internals. Exporting does not change what future answers may use as model input.
   deleted.
 - Attachment files are removed shortly after the call by the server's clean-up worker. Attachments that another of the
   owner's conversations still links are kept (`attachmentsKept`). Knowledge documents are never deleted.
+
+## Conversation branches (2.4)
+
+Editing a sent message or asking for a new answer never rewrites history. The server creates a **new** conversation
+with copies of every message before the chosen user message; the client then submits the edited (or the same) text
+there through the normal queue.
+
+**`POST BASE/branch`** body:
+
+```jsonc
+{ "fromMessageId": "…",              // a user message of this conversation
+  "kind": "edit" | "regenerate",
+  "sourcePending": "keep" | "cancel", // required only while the original has waiting messages
+  "title": "…",                       // optional; default: the original's title
+  "clientRequestId": "…" }            // optional; a repeat returns the same branch with 200
+```
+
+Answer (`201` when created, `200` for a repeat):
+
+```jsonc
+{ "conversation": { …, "branchedFrom": { "conversationId", "messageId", "kind" } },
+  "copiedMessages": 4,
+  "cancelledInSource": 0,
+  "source": { "content": "the chosen message's text", "attachments": [ … ] } }
+```
+
+- Copies keep their text, status, time, citations and recorded actions. An answer that was still streaming is copied
+  as `interrupted`. The chosen message and everything after it are not copied.
+- The original is never changed. Its waiting messages never move: with `keep` they keep running there, with `cancel`
+  they are removed. Without a choice the answer is `409 source_has_pending`, and nothing has changed.
+- Errors: `400 invalid_message_id | invalid_kind | invalid_source_pending | invalid_request_id | not_a_user_message`,
+  `404 conversation_not_found | message_not_found` (also for other users and tenants), `409 request_conflict`.
 
 ## Legacy 1.x routes
 

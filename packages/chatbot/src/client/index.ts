@@ -15,6 +15,8 @@ import {
   type ChatResponse,
   type Citation,
   type Conversation,
+  type ConversationBranchRequest,
+  type ConversationBranchResponse,
   type ConversationDeleteResponse,
   type ConversationEvent,
   type ConversationExport,
@@ -165,8 +167,38 @@ export class ChatClient {
     return this.json(this.projectPath());
   }
 
-  listConversations(): Promise<Conversation[]> {
-    return this.json<{ conversations: Conversation[] }>(this.projectPath("/conversations")).then((r) => r.conversations);
+  /**
+   * The caller's conversations, most recently active first. `query` keeps those whose title or message text contains
+   * it (any case; at most 200 characters). `limit` 1-200 (default 50).
+   */
+  listConversations(opts: { query?: string; limit?: number } = {}): Promise<Conversation[]> {
+    const qs = new URLSearchParams();
+    if (opts.query?.trim()) qs.set("q", opts.query.trim());
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return this.json<{ conversations: Conversation[] }>(this.projectPath(`/conversations${suffix}`)).then((r) => r.conversations);
+  }
+
+  /** One of your conversations (title, branch origin). 404 when it is not yours or does not exist. */
+  getConversation(conversationId: string): Promise<Conversation> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}`));
+  }
+
+  /** Rename one of your conversations (1-120 characters; control characters become spaces). */
+  renameConversation(conversationId: string, title: string): Promise<Conversation> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}`), { method: "PATCH", body: JSON.stringify({ title }) });
+  }
+
+  /**
+   * Start a new branch from one of your messages (edit it, or ask for a new answer). The original conversation is not
+   * changed. If it still has waiting messages, pass `sourcePending` ("keep" or "cancel"); otherwise the server answers
+   * 409 `source_has_pending`. Send the edited (or same) text to the returned conversation afterwards.
+   */
+  branchConversation(conversationId: string, request: ConversationBranchRequest): Promise<ConversationBranchResponse> {
+    return this.json(this.projectPath(`/conversations/${encodeURIComponent(conversationId)}/branch`), {
+      method: "POST",
+      body: JSON.stringify({ clientRequestId: newId(), ...request }),
+    });
   }
 
   /** With clientRequestId, retrying the same request returns the same conversation (no duplicates). */

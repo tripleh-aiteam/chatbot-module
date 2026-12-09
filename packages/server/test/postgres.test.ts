@@ -110,6 +110,19 @@ describe.skipIf(!url)("migration 002 on existing 2.0 records (fresh throw-away d
         { role: "assistant", provenance: "unknown" },
       ]);
 
+      // 003 (message queue) on the same 2.1-shaped records: existing messages keep their status; no queue rows appear
+      expect(await migrate(dbUrl, () => {}, { upTo: "003_message_queue" })).toEqual(["003_message_queue"]);
+      expect((await db.query("SELECT role, status, provenance FROM messages ORDER BY created_at")).rows).toEqual([
+        { role: "user", status: "complete", provenance: "none" },
+        { role: "assistant", status: "complete", provenance: "unknown" },
+      ]);
+      expect((await db.query("SELECT count(*)::int AS n FROM conversation_queues")).rows[0].n).toBe(0);
+      await db.query("INSERT INTO messages (conversation_id, role, content, status) VALUES ($1, 'assistant', '', 'streaming')", [conv.rows[0].id]);
+      await expect(db.query("INSERT INTO messages (conversation_id, role, content, status) VALUES ($1, 'assistant', '', 'bogus')", [conv.rows[0].id])).rejects.toThrow(/messages_status_check/);
+
+      // The store always runs on the latest schema (the server refuses to start with a migration pending), so the
+      // remaining migrations are applied before these records are read through it.
+      await migrate(dbUrl, () => {});
       // through the real store: the unclassified document is invisible even to a reader in its old tenant/project
       const { storage } = createPostgresStorage(dbUrl);
       const hits = await storage.knowledge.search({ tenantId: "default", projectId: "meeting-agent", subject: "alice", groups: [] }, "minutes beta launch", [1, 0, 0], "m", 5);
@@ -120,15 +133,6 @@ describe.skipIf(!url)("migration 002 on existing 2.0 records (fresh throw-away d
       // a verified "alice" does not inherit the unverified legacy conversation
       expect(await storage.conversations.listConversations({ tenantId: "default", projectId: "meeting-agent", subject: "alice" })).toEqual([]);
 
-      // 003 (message queue) on the same 2.1-shaped records: existing messages keep their status; no queue rows appear
-      expect(await migrate(dbUrl, () => {}, { upTo: "003_message_queue" })).toEqual(["003_message_queue"]);
-      expect((await db.query("SELECT role, status, provenance FROM messages ORDER BY created_at")).rows).toEqual([
-        { role: "user", status: "complete", provenance: "none" },
-        { role: "assistant", status: "complete", provenance: "unknown" },
-      ]);
-      expect((await db.query("SELECT count(*)::int AS n FROM conversation_queues")).rows[0].n).toBe(0);
-      await db.query("INSERT INTO messages (conversation_id, role, content, status) VALUES ($1, 'assistant', '', 'streaming')", [conv.rows[0].id]);
-      await expect(db.query("INSERT INTO messages (conversation_id, role, content, status) VALUES ($1, 'assistant', '', 'bogus')", [conv.rows[0].id])).rejects.toThrow(/messages_status_check/);
       await storage.conversations.close();
       await db.end();
     } finally {

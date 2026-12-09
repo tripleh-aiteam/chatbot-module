@@ -1,9 +1,43 @@
 # Migration guide
 
+- [2.3 -> 2.4: Markdown, branches, conversation list, layouts](#23---24-markdown-branches-conversation-list-layouts)
 - [2.2 -> 2.3: conversation export, deletion and retention](#22---23-conversation-export-deletion-and-retention)
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.3 -> 2.4: Markdown, branches, conversation list, layouts
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration
+   `006_conversation_branches.sql` adds three empty columns to `conversations` and a check that they are set together.
+   No existing row is changed.
+3. **Start the API.** It refuses to start while a migration is pending.
+4. **Update the clients** to `@triple-h/chatbot` 2.4.0. A 2.3 client keeps working against a 2.4 server; it just does
+   not show the new controls.
+
+### Behaviour changes callers can see
+
+- Answers render as Markdown. Raw HTML in an answer is shown as text, never run. External images stay blocked unless
+  the host passes `allowImage` (a function that approves each URL).
+- Each message's text is inside `data-testid="chatbot-message-text"`. If your tests read the whole bubble, read this
+  element instead: the bubble now also holds the Edit and Copy buttons.
+- `GET …/conversations` returns at most 50 conversations unless `limit` (1–200) is given.
+- Editing a sent message or pressing Regenerate opens a **new** conversation (a branch). The original stays as it was.
+  To keep 2.3 behaviour (no edit or regenerate on sent messages), pass `messageControls={false}`.
+
+### New options
+
+| Option | Where | Default |
+|---|---|---|
+| `layout` | `ChatPanel`, embed | `"inline"` |
+| `conversationList` | `ChatPanel`, embed | `true`: a column in `fullpage`, a drawer (☰) in the other layouts |
+| `messageControls` | `ChatPanel`, embed | `true` |
+| `theme.mode`, `theme.tokens` | `ChatPanel`, `ChatWidget`, embed | `"light"`, built-in tokens |
+| `components`, `logo` | `ChatPanel` | built-in parts |
+| `allowImage` | `ChatPanel`, embed | images blocked |
 
 ## 2.2 -> 2.3: conversation export, deletion and retention
 

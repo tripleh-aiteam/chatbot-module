@@ -24,6 +24,46 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.4.0] — 2026-12-09
+
+### Chat UI: Markdown, branches, conversation list, layouts and themes
+
+#### Server
+- **Migration `006_conversation_branches.sql`:** `conversations` gains `branched_from_conversation_id`,
+  `branched_from_message_id` and `branch_kind` (`edit` or `regenerate`), all set or all empty. No existing row
+  changes.
+- **`GET …/conversations?q=&limit=`:** search over titles and message text (case-insensitive, at most 200
+  characters), `limit` 1–200 (default 50).
+- **`GET …/conversations/:cid`** and **`PATCH …/conversations/:cid`** `{ title }` (rename, 1–120 characters, control
+  characters removed; renaming does not count as activity for retention).
+- **`POST …/conversations/:cid/branch`:** editing a sent message or asking for a new answer creates a **new**
+  conversation with copies of the messages before the chosen user message. The original never changes. Waiting
+  messages in the original need an explicit `sourcePending: "keep" | "cancel"`, otherwise `409 source_has_pending`.
+  Idempotent with `clientRequestId`.
+- The mock provider answers a Markdown sample when asked for "markdown" (or "마크다운").
+
+#### Client and React
+- **Safe Markdown** written for this module (no HTML is ever rendered, no `dangerouslySetInnerHTML`): headings,
+  emphasis, strikethrough, inline code, fenced code blocks (also while still streaming), tables, lists, quotes and
+  links. Only `http(s)` and `mailto` links open, in a new tab with `noopener noreferrer`. Images are **blocked** and
+  shown as a link-free placeholder unless the host passes `allowImage`.
+- **Copy** buttons for an answer and for each code block, with "Copied" / "Copy failed" feedback.
+- **Edit** a sent message and **Regenerate** an answer; both branch (see above). A banner links back to the original.
+- **Conversation list** with search and rename (`conversationList` prop, `useConversations`, `ConversationList`).
+- **Layouts:** `layout="inline" | "fullpage" | "sidebar"`, plus the floating `ChatWidget`, which fills the screen on
+  phones (narrower than 480 px).
+- **Themes:** `theme.mode` `light | dark | auto` and `theme.tokens`, applied as scoped `--thcb-*` CSS variables on
+  `.thcb-root`; nothing leaks into the host page.
+- **Replaceable parts:** `components={{ Markdown, CodeBlock, Sources, EmptyState }}` and `logo`.
+- **Accessibility:** visible keyboard focus, `prefers-reduced-motion`, Korean IME-safe Enter in every editor, en/ko
+  strings for everything new.
+- `embed` (HTML script tag) accepts `theme`, `layout`, `conversationList`, `messageControls` and `allowImage`.
+
+#### Behaviour changes callers can see
+- The text of each message is now inside an element with `data-testid="chatbot-message-text"`. Tests that read a
+  whole message bubble's text now also see the new button labels (Edit, Copy).
+- `GET …/conversations` without `q` behaves as before (newest first, now at most 50 unless `limit` is given).
+
 ## [2.3.0] — 2026-12-08
 
 ### Conversation data lifecycle

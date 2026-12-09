@@ -20,6 +20,7 @@ import {
   type ChatAction,
   type ChatClientOptions,
   type Citation,
+  type Conversation,
   type ConversationEvent,
   type ExportFormat,
   type Message,
@@ -77,7 +78,26 @@ export type SendResult = "sent" | "queued" | "full" | "ignored" | "auth_required
 /** deleted: gone (also when it was already gone); failed / auth_required: nothing changed; ignored: no conversation. */
 export type DeleteResult = "deleted" | "failed" | "auth_required" | "ignored";
 
-export type NoticeKind = "reset_failed" | "conflict" | "error" | "deleted" | "deleted_elsewhere" | "delete_failed" | "export_failed";
+export type NoticeKind =
+  | "reset_failed"
+  | "conflict"
+  | "error"
+  | "deleted"
+  | "deleted_elsewhere"
+  | "delete_failed"
+  | "export_failed"
+  | "branch_failed"
+  | "rename_failed"
+  | "open_failed";
+
+/**
+ * Result of editing a sent message or asking for a new answer (both create a new branch; the original is unchanged).
+ * needs_decision: the original still has `pending` waiting messages; call again with sourcePending "keep" or "cancel".
+ */
+export type BranchOutcome =
+  | { status: "sent" | "queued"; conversationId: string }
+  | { status: "needs_decision"; pending: number }
+  | { status: "failed" | "auth_required" | "ignored"; conversationId?: string };
 
 export interface UseChat {
   project: ProjectInfo | null;
@@ -147,6 +167,21 @@ export interface UseChat {
   deleteConversation: () => Promise<DeleteResult>;
   /** An export or deletion is in progress (disable the controls). */
   lifecycleBusy: "exporting" | "deleting" | null;
+  /** The current conversation's title and branch origin (null before the first message). */
+  conversation: Conversation | null;
+  /** Show one of your conversations (its queue and answers continue as before). Returns false if it is not available. */
+  openConversation: (conversationId: string) => Promise<boolean>;
+  /**
+   * Edit one of your sent messages: a NEW conversation is created with the messages before it, and the edited text
+   * is sent there. The current conversation is not changed and stays in the list.
+   */
+  editMessage: (messageId: string, text: string, opts?: { sourcePending?: "keep" | "cancel" }) => Promise<BranchOutcome>;
+  /** Ask for a new answer to the question before `answerMessageId`, in a NEW branch (the earlier answer stays). */
+  regenerate: (answerMessageId: string, opts?: { sourcePending?: "keep" | "cancel" }) => Promise<BranchOutcome>;
+  /** Rename the current conversation. */
+  renameConversation: (title: string) => Promise<boolean>;
+  /** A branch is being created. */
+  branching: boolean;
   upload: (file: File) => Promise<AttachmentRef>;
   client: ChatClient;
 }
@@ -177,6 +212,8 @@ export function useChat(options: UseChatOptions): UseChat {
   const [projectError, setProjectError] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
   const [snapshot, setSnapshot] = useState<QueueSnapshot>(EMPTY);
   const [live, setLive] = useState<{ messageId: string; text: string; citations?: Citation[] } | null>(null);
   const [actions, setActions] = useState<Record<string, ChatAction[]>>({});
@@ -188,6 +225,8 @@ export function useChat(options: UseChatOptions): UseChat {
   const setNotice = useCallback((text: string | null, kind: NoticeKind = "error") => setNoticeState(text ? { kind, text } : null), []);
   const [lifecycleBusy, setLifecycleBusy] = useState<"exporting" | "deleting" | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [conversationInfo, setConversationInfo] = useState<Conversation | null>(null);
+  const [branching, setBranching] = useState(false);
 
   // generation: changes with project/user/conversation; async results of an older generation are dropped
   const gen = useRef(0);
@@ -238,6 +277,7 @@ export function useChat(options: UseChatOptions): UseChat {
       setSnapshot(snapshotRef.current);
       setLive(null);
       setActions({});
+      setConversationInfo(null);
       if (persistConversation && typeof localStorage !== "undefined") {
         if (cid) localStorage.setItem(storageKey, cid);
         else localStorage.removeItem(storageKey);
@@ -287,6 +327,10 @@ export function useChat(options: UseChatOptions): UseChat {
     if (!conversationId || authRequired) return;
     const g = gen.current;
     void loadMessages(conversationId, g);
+    client.getConversation(conversationId).then(
+      (c) => g === gen.current && c.id === conversationRef.current && setConversationInfo(c),
+      () => undefined,
+    );
     let reloadTimer: ReturnType<typeof setTimeout> | undefined;
     let lastVersion = -1;
     const reloadSoon = () => {
@@ -572,6 +616,96 @@ export function useChat(options: UseChatOptions): UseChat {
     return "deleted";
   }, [client, needAuth, setNotice, switchTo]);
 
+  const openConversation = useCallback(
+    async (cid: string) => {
+      if (cid === conversationRef.current) return true;
+      const g = gen.current;
+      try {
+        await client.queue(cid); // ownership check
+      } catch (e) {
+        if (g !== gen.current) return false;
+        if (e instanceof ChatbotError && e.authRequired) needAuth();
+        else setNotice(`That conversation could not be opened: ${e instanceof ChatbotError ? e.message : "network error"}`, "open_failed");
+        return false;
+      }
+      if (g !== gen.current) return false;
+      switchTo(cid);
+      setNoticeState(null);
+      return true;
+    },
+    [client, needAuth, setNotice, switchTo],
+  );
+
+  const branchFrom = useCallback(
+    async (fromMessageId: string, kind: "edit" | "regenerate", text: string | null, sourcePending?: "keep" | "cancel"): Promise<BranchOutcome> => {
+      const cid = conversationRef.current;
+      if (!cid) return { status: "ignored" };
+      if (authRequired) return { status: "auth_required" };
+      if (text !== null && !text.trim()) return { status: "ignored" };
+      const g = gen.current;
+      setBranching(true);
+      try {
+        let r;
+        try {
+          r = await client.branchConversation(cid, { fromMessageId, kind, sourcePending });
+        } catch (e) {
+          if (g !== gen.current) return { status: "failed" };
+          if (e instanceof ChatbotError && e.code === "source_has_pending") return { status: "needs_decision", pending: snapshotRef.current.pending.length };
+          if (e instanceof ChatbotError && e.authRequired) {
+            needAuth();
+            return { status: "auth_required" };
+          }
+          setNotice(`The branch could not be created: ${e instanceof ChatbotError ? e.message : "network error"}. Nothing was changed.`, "branch_failed");
+          return { status: "failed" };
+        }
+        if (g !== gen.current) return { status: "failed" };
+        switchTo(r.conversation.id);
+        setConversationInfo(r.conversation);
+        const res = await send(text ?? r.source.content, r.source.attachments);
+        if (res === "sent" || res === "queued") return { status: res, conversationId: r.conversation.id };
+        return { status: res === "auth_required" ? "auth_required" : "failed", conversationId: r.conversation.id };
+      } finally {
+        setBranching(false);
+      }
+    },
+    [authRequired, client, needAuth, setNotice, switchTo, send],
+  );
+
+  const editMessage = useCallback(
+    (messageId: string, text: string, opts: { sourcePending?: "keep" | "cancel" } = {}) => branchFrom(messageId, "edit", text, opts.sourcePending),
+    [branchFrom],
+  );
+
+  const regenerate = useCallback(
+    (answerMessageId: string, opts: { sourcePending?: "keep" | "cancel" } = {}): Promise<BranchOutcome> => {
+      const list = messagesRef.current;
+      const at = list.findIndex((m) => m.id === answerMessageId);
+      const question = at > 0 ? [...list.slice(0, at)].reverse().find((m) => m.role === "user") : undefined;
+      if (!question) return Promise.resolve({ status: "ignored" });
+      return branchFrom(question.id, "regenerate", null, opts.sourcePending);
+    },
+    [branchFrom],
+  );
+
+  const renameConversation = useCallback(
+    async (title: string) => {
+      const cid = conversationRef.current;
+      if (!cid || !title.trim()) return false;
+      const g = gen.current;
+      try {
+        const c = await client.renameConversation(cid, title);
+        if (g === gen.current) setConversationInfo(c);
+        return true;
+      } catch (e) {
+        if (g !== gen.current) return false;
+        if (e instanceof ChatbotError && e.authRequired) needAuth();
+        else setNotice(`The conversation was not renamed: ${e instanceof ChatbotError ? e.message : "network error"}`, "rename_failed");
+        return false;
+      }
+    },
+    [client, needAuth, setNotice],
+  );
+
   const reconnect = useCallback(async () => {
     // Ask the host for a fresh token (if it supplies tokens), then check with the server that the caller is accepted
     // again: this works the same for token hosts and for cookie/demo hosts. Nothing is sent or resumed here.
@@ -656,6 +790,12 @@ export function useChat(options: UseChatOptions): UseChat {
     exportConversation,
     deleteConversation,
     lifecycleBusy,
+    conversation: conversationInfo,
+    openConversation,
+    editMessage,
+    regenerate,
+    renameConversation,
+    branching,
     upload,
     client,
   };

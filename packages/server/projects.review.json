@@ -214,6 +214,57 @@
         }
       },
       "devLifecycleControls": true
+    },
+    {
+      "id": "review-messages",
+      "name": "Review: messages, branches and layouts",
+      "description": "Fictional users. Mock model (no model is called). Ask for \"markdown\" to get a formatting sample. Development-only [slow] and [hold] keep an answer running so waiting messages can be tried with Edit and New answer.",
+      "greeting": {
+        "en": "Messages review. Ask for \"markdown\" to see formatting. Editing a message or asking for a new answer creates a branch.",
+        "ko": "메시지 검토. \"마크다운\"을 요청하면 서식 예시가 나옵니다. 메시지를 수정하거나 새 답변을 요청하면 분기가 만들어집니다."
+      },
+      "suggestions": [
+        "Show me markdown",
+        "[slow] Tell me about the handbook"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 4
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      }
     }
   ]
 }

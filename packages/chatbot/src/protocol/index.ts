@@ -31,6 +31,12 @@
  *   POST   …/conversations/:cid/queue/items/:itemId/retry | skip -> QueueSnapshot
  *   GET    …/conversations/:cid/events                     -> text/event-stream of ConversationEvent
  *
+ * Conversations (2.4):
+ *   GET    /v1/projects/:projectId/conversations?q=text&limit=n -> { conversations: Conversation[] } (title or text match)
+ *   GET    …/conversations/:cid                       -> Conversation (title, branch origin)
+ *   PATCH  …/conversations/:cid                       -> Conversation (rename: { title })
+ *   POST   …/conversations/:cid/branch                -> ConversationBranchResponse (edit or regenerate as a new branch)
+ *
  * Conversation data lifecycle (2.3; see docs/DATA_LIFECYCLE.md):
  *   GET    …/conversations/:cid/export?format=json|markdown -> a download (ConversationExport as JSON, or Markdown)
  *   DELETE …/conversations/:cid                             -> ConversationDeleteResponse (owner only; 404 otherwise)
@@ -127,6 +133,46 @@ export interface Conversation {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** Set when this conversation was branched from another one (2.4). The original is never changed. */
+  branchedFrom?: ConversationBranchOrigin;
+}
+
+/**
+ * Where a branch came from. `edit`: the user changed an earlier message; `regenerate`: the user asked for a new answer
+ * to an earlier message. The branch holds copies of every message BEFORE `messageId`; the original conversation keeps
+ * all of its messages. `conversationId` may point to a conversation that was deleted later.
+ */
+export interface ConversationBranchOrigin {
+  conversationId: string;
+  messageId: string;
+  kind: "edit" | "regenerate";
+}
+
+/** Longest conversation title (characters). */
+export const MAX_TITLE_LENGTH = 120;
+
+/**
+ * POST …/conversations/:cid/branch. `fromMessageId` must be one of the conversation's own user messages. When the
+ * original conversation still has waiting messages, `sourcePending` is required: "keep" (they keep running in the
+ * original) or "cancel" (they are cancelled there). Without it the server answers 409 `source_has_pending`.
+ */
+export interface ConversationBranchRequest {
+  fromMessageId: string;
+  kind: "edit" | "regenerate";
+  sourcePending?: "keep" | "cancel";
+  title?: string;
+  /** Idempotency key: a repeated request returns the branch the first one created. */
+  clientRequestId?: string;
+}
+
+export interface ConversationBranchResponse {
+  conversation: Conversation;
+  /** Messages copied into the branch (all messages before fromMessageId). */
+  copiedMessages: number;
+  /** Waiting messages cancelled in the original (sourcePending "cancel"). */
+  cancelledInSource: number;
+  /** The message being edited or answered again, so a client can prefill or resend it. */
+  source: { content: string; attachments: AttachmentRef[] };
 }
 
 export type Role = "user" | "assistant" | "system";

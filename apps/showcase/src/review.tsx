@@ -1,5 +1,6 @@
 /**
- * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue, #lifecycle.
+ * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue, #lifecycle,
+ * #messages, #layouts.
  *
  * Every check calls the REAL chatbot API. Identities are FICTIONAL users whose tokens are signed by the local
  * development identity provider (scripts/dev-idp.mjs, keys from `npm run auth:dev-setup`). Choosing a user here does
@@ -8,7 +9,7 @@
 import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatClient, ChatbotError } from "@triple-h/chatbot/client";
-import { ChatPanel } from "@triple-h/chatbot/react";
+import { ChatPanel, ChatWidget, parseMarkdown, type ChatTheme } from "@triple-h/chatbot/react";
 
 const API = (import.meta.env.VITE_CHATBOT_API_URL ?? "http://127.0.0.1:4311").replace(/\/$/, "");
 const IDP = (import.meta.env.VITE_DEV_IDP_URL ?? "").replace(/\/$/, "");
@@ -828,6 +829,150 @@ const LIFECYCLE: Check[] = [
   },
 ];
 
+
+// ------------------------------------------------------------------------------------- messages and branches (2.4)
+const MP = "review-messages";
+const mc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: MP, getToken: () => token(user) });
+async function mConversation(c: ChatClient, messages: string[], title = `Messages review ${RUN}`): Promise<string> {
+  const cid = (await c.createConversation(title)).id;
+  for (const m of messages) {
+    await c.submit(cid, { message: m });
+    await settled(c, cid);
+  }
+  return cid;
+}
+const blockKinds = (text: string) => parseMarkdown(text).map((b) => b.t);
+
+const MESSAGES: Check[] = [
+  {
+    id: "msg-markdown",
+    title: "Markdown answer (mock model)",
+    expect: "the stored answer parses into a heading, paragraphs, a table, a code block, a list and a quote with the SAME renderer the panel uses; the <script>, javascript: link and external image stay text",
+    run: async () => {
+      const c = mc();
+      const cid = await mConversation(c, ["Show me markdown"]);
+      const answer = (await c.messages(cid)).find((m) => m.role === "assistant")!.content;
+      const kinds = blockKinds(answer);
+      const needed = ["h", "table", "code", "list", "quote"].every((k) => kinds.includes(k as never));
+      const blocks = JSON.stringify(parseMarkdown(answer));
+      const inert = !/"href":"javascript/.test(blocks) && /"t":"image"/.test(blocks) && /<script>/.test(blocks);
+      return ok(needed && inert, `blocks=${kinds.join(",")}; javascript link not a link=${!/"href":"javascript/.test(blocks)}; script kept as text=${/<script>/.test(blocks)}`);
+    },
+  },
+  {
+    id: "msg-edit-branch",
+    title: "Edit a sent message = new branch",
+    expect: "a new conversation with the 2 messages before the edited one (branchedFrom: edit); the edited text is answered there; the original keeps all 6 messages unchanged",
+    run: async () => {
+      const c = mc();
+      const cid = await mConversation(c, ["first question", "second question", "third question"]);
+      const before = await c.messages(cid);
+      const r = await c.branchConversation(cid, { fromMessageId: before[2].id, kind: "edit" });
+      await c.submit(r.conversation.id, { message: "second question, edited" });
+      await settled(c, r.conversation.id);
+      const branch = await c.messages(r.conversation.id);
+      const after = await c.messages(cid);
+      const same = JSON.stringify(after) === JSON.stringify(before);
+      return ok(
+        r.copiedMessages === 2 && r.conversation.branchedFrom?.kind === "edit" && branch.length === 4 && branch[2].content === "second question, edited" && same,
+        `copied=${r.copiedMessages}; branch=${branch.map((m) => m.role[0] + ":" + m.content.slice(0, 18)).join(" | ")}; original unchanged=${same} (${after.length} messages)`,
+      );
+    },
+  },
+  {
+    id: "msg-pending-decision",
+    title: "Waiting messages never move silently",
+    expect: "while an answer runs and one message waits: branching without a decision is 409 source_has_pending; 'keep' leaves it waiting in the original; the branch has an empty queue",
+    run: async () => {
+      const c = mc();
+      const cid = (await c.createConversation(`Messages review ${RUN}`)).id;
+      await c.submit(cid, { message: "[slow] long answer please" });
+      await until(async () => (await c.queue(cid)).active, "the answer to start");
+      await c.submit(cid, { message: "waiting message" });
+      const q1 = (await c.messages(cid)).find((m) => m.role === "user")!;
+      const refused = await codeOf(c.branchConversation(cid, { fromMessageId: q1.id, kind: "regenerate" }));
+      const kept = await c.branchConversation(cid, { fromMessageId: q1.id, kind: "regenerate", sourcePending: "keep" });
+      const source = await c.queue(cid);
+      const branchQueue = await c.queue(kept.conversation.id);
+      await c.clearQueue(cid);
+      await c.stopQueue(cid).catch(() => undefined);
+      return ok(
+        refused === "409 source_has_pending" && source.pending.map((i) => i.content).join() === "waiting message" && branchQueue.pending.length === 0,
+        `without decision=${refused}; original still waiting=${source.pending.map((i) => i.content).join(",")}; branch waiting=${branchQueue.pending.length}`,
+      );
+    },
+  },
+  {
+    id: "msg-regenerate",
+    title: "New answer = branch at the question",
+    expect: "branchedFrom: regenerate with 0 copied messages; the same question is answered again in the branch; the first answer stays in the original",
+    run: async () => {
+      const c = mc();
+      const cid = await mConversation(c, ["only question"]);
+      const [q, a] = await c.messages(cid);
+      const r = await c.branchConversation(cid, { fromMessageId: q.id, kind: "regenerate" });
+      await c.submit(r.conversation.id, { message: r.source.content });
+      await settled(c, r.conversation.id);
+      const branch = await c.messages(r.conversation.id);
+      const original = await c.messages(cid);
+      return ok(
+        r.copiedMessages === 0 && r.conversation.branchedFrom?.kind === "regenerate" && branch.length === 2 && branch[0].content === "only question" && original[1].id === a.id,
+        `copied=${r.copiedMessages}; branch=${branch.length} messages; original answer kept=${original[1].id === a.id}`,
+      );
+    },
+  },
+  {
+    id: "msg-list-search-rename",
+    title: "List, search, rename; other users see nothing",
+    expect: "search finds the conversation by a word in a message (any case); rename works for Alice; Bob's rename and branch are 404 and his search finds nothing",
+    run: async () => {
+      const c = mc();
+      const word = `zebra${RUN}`;
+      const cid = await mConversation(c, [`Tell me about the ${word.toUpperCase()} project`]);
+      const found = (await c.listConversations({ query: word })).map((x) => x.id);
+      const renamed = await c.renameConversation(cid, `Renamed ${RUN}`);
+      const bob = mc("bob");
+      const bobRename = await codeOf(bob.renameConversation(cid, "mine"));
+      const bobSearch = await bob.listConversations({ query: word });
+      const first = (await c.messages(cid))[0];
+      const bobBranch = await codeOf(bob.branchConversation(cid, { fromMessageId: first.id, kind: "edit" }));
+      return ok(
+        found.includes(cid) && renamed.title === `Renamed ${RUN}` && bobRename.startsWith("404") && bobBranch.startsWith("404") && bobSearch.length === 0,
+        `found=${found.includes(cid)}; title=${renamed.title}; Bob rename=${bobRename}, branch=${bobBranch}, search=${bobSearch.length}`,
+      );
+    },
+  },
+];
+
+// --------------------------------------------------------------------------------------------------- layouts (2.4)
+const LAYOUTS: Check[] = [
+  {
+    id: "lay-rendered",
+    title: "Inline, full page, sidebar and dark panels are on this page",
+    expect: "four panels below with data-layout inline / fullpage / sidebar and data-theme dark for the dark one; each has its own scoped tokens",
+    run: async () => {
+      const panels = [...document.querySelectorAll<HTMLElement>("#layouts [data-testid='chatbot-panel']")];
+      const layouts = panels.map((p) => p.dataset.layout).sort().join(",");
+      const dark = panels.filter((p) => p.dataset.theme === "dark").length;
+      const scoped = panels.every((p) => p.style.getPropertyValue("--thcb-bg") !== "");
+      return ok(layouts === "fullpage,inline,inline,sidebar" && dark === 1 && scoped, `layouts=${layouts}; dark=${dark}; scoped tokens=${scoped}`);
+    },
+  },
+  {
+    id: "lay-a11y-css",
+    title: "Focus, reduced motion and responsive rules",
+    expect: "the panel's scoped CSS has :focus-visible outlines, a prefers-reduced-motion rule, container queries and the phone rule for the floating widget; no selector outside .thcb-",
+    run: async () => {
+      const css = document.querySelector("#layouts [data-testid='chatbot-panel'] style")?.textContent ?? "";
+      const rules = css.split("}").map((r) => r.trim()).filter((r) => r && !r.startsWith("@") && !r.startsWith("{"));
+      const selectors = rules.map((r) => r.split("{")[0]).flatMap((sel) => sel.split(",")).map((x) => x.trim()).filter((x) => x && !/^\d|^from|^to|^50%/.test(x));
+      const outside = selectors.filter((x) => !x.startsWith(".thcb-"));
+      const has = [":focus-visible", "prefers-reduced-motion", "@container", "@media (max-width: 480px)"].map((k) => css.includes(k));
+      return ok(has.every(Boolean) && outside.length === 0, `focus/motion/container/phone=${has.join("/")}; selectors outside the panel=${outside.join(" ") || "none"}`);
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -865,6 +1010,30 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
     ),
     checks: LIFECYCLE,
     chat: { project: LP, persist: true },
+  },
+  {
+    id: "messages",
+    title: "8. Messages: Markdown, copy, edit and branches",
+    intro: (
+      <>
+        Project <code>review-messages</code>, <strong>mock model</strong> (no model is called), fictional users. Ask for <code>markdown</code> to see the safe renderer.
+        Editing a sent message or asking for a new answer creates a <strong>branch</strong> (a new conversation); the original is never changed. Waiting messages never move:
+        you choose to keep or cancel them. Manual steps are listed under the chat.
+      </>
+    ),
+    checks: MESSAGES,
+    chat: { project: MP, persist: true },
+  },
+  {
+    id: "layouts",
+    title: "9. Layouts, themes and accessibility",
+    intro: (
+      <>
+        The same <code>ChatPanel</code> that installed apps use, in its inline, full-page and sidebar layouts, plus a dark Korean panel and the floating widget. All use project{" "}
+        <code>review-messages</code> as Alice (fictional). Use Tab to move through each panel: the focused control has a visible outline.
+      </>
+    ),
+    checks: LAYOUTS,
   },
 ];
 
@@ -928,6 +1097,7 @@ function SectionView({ s }: { s: (typeof SECTIONS)[number] }) {
         </tbody>
       </table>
       {s.chat && <TryIt project={s.chat.project} section={s.id} persist={s.chat.persist} />}
+      {s.id === "layouts" && <LayoutDemos />}
     </section>
   );
 }
@@ -967,7 +1137,7 @@ function TryIt({ project, section, persist = false }: { project: string; section
         persistConversation={persist}
         style={{ height: 420 }}
       />
-      {persist && (section === "lifecycle" ? <LifecycleSteps /> : <QueueSteps />)}
+      {persist && (section === "lifecycle" ? <LifecycleSteps /> : section === "messages" ? <MessageSteps /> : <QueueSteps />)}
     </details>
   );
 }
@@ -1006,6 +1176,78 @@ function QueueSteps() {
         queued.
       </li>
     </ol>
+  );
+}
+
+/** Manual steps for the messages section. */
+function MessageSteps() {
+  return (
+    <ol data-testid="message-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        <strong>Markdown:</strong> send <code>Show me markdown</code>. Expected: a heading, a table with right-aligned numbers, a code block with a <em>Copy</em> button, a
+        list and a quote. The <code>&lt;script&gt;</code> text is shown, not run; the <code>javascript:</code> link is plain text; the external image shows a &ldquo;not
+        loaded&rdquo; placeholder.
+      </li>
+      <li>
+        <strong>Copy:</strong> press <em>Copy</em> on the code block and <em>Copy</em> under the answer, then paste somewhere. Expected: &ldquo;Copied&rdquo; appears for 2 seconds.
+        If your browser blocks clipboard access, it says &ldquo;Copy failed&rdquo; instead of pretending.
+      </li>
+      <li>
+        <strong>Edit:</strong> send two messages, press <em>Edit</em> on the first, change it and press <em>Send as new branch</em>. Expected: a banner &ldquo;Branch with an
+        edited message&rdquo;, only the messages before it plus your edited message. <em>Open the original</em> shows the original, unchanged.
+      </li>
+      <li>
+        <strong>New answer:</strong> press <em>New answer</em> under an answer. Expected: a branch with the same question answered again; the earlier answer is still in the
+        original.
+      </li>
+      <li>
+        <strong>Waiting messages:</strong> send <code>[slow] long answer</code> and then <code>next</code>; while it runs press <em>Edit</em> on an earlier message and send.
+        Expected: a choice &ldquo;Keep them here&rdquo; / &ldquo;Cancel them&rdquo;; nothing is moved or cancelled until you choose.
+      </li>
+      <li>
+        <strong>List, search, rename:</strong> press ☰. Expected: your conversations (branches marked ↳), a search box that finds words inside messages, ✎ to rename. Type a
+        Korean title with an input method: Enter while composing does not save.
+      </li>
+    </ol>
+  );
+}
+
+/** The same panel in each layout (2.4). Alice, fictional; the mock model. */
+function LayoutDemos() {
+  const [widget, setWidget] = useState(false);
+  const common = { baseUrl: API, projectId: MP, getToken: () => token("alice"), persistConversation: false } as const;
+  const dark: ChatTheme = { mode: "dark", tokens: { primary: "#0E9F6E" }, darkTokens: { primary: "#34D399" }, radius: 16 };
+  const box = { border: "1px dashed #C9CED6", borderRadius: 8, padding: 8 } as const;
+  return (
+    <div data-testid="layout-demos" style={{ display: "grid", gap: 16, marginTop: 12 }}>
+      <div style={box}>
+        <strong>Inline</strong> (default; the host sets the size)
+        <ChatPanel {...common} title="Inline panel" style={{ height: 380, marginTop: 6 }} />
+      </div>
+      <div style={box}>
+        <strong>Full page</strong> (shown here in a 520 px frame; the conversation list becomes a column when the panel is at least 720 px wide)
+        <ChatPanel {...common} layout="fullpage" title="Full-page layout" style={{ height: 520, marginTop: 6 }} />
+      </div>
+      <div style={{ ...box, display: "flex", height: 460 }}>
+        <div style={{ flex: 1, padding: 12, color: "#5B6270", fontSize: 13 }}>
+          <strong style={{ color: "#1A1D23" }}>Sidebar</strong>: the host&apos;s page content would be here; the chat is docked on the right at full height.
+        </div>
+        <div style={{ width: 360 }}>
+          <ChatPanel {...common} layout="sidebar" title="Sidebar layout" />
+        </div>
+      </div>
+      <div style={box}>
+        <strong>Dark theme, Korean, custom tokens</strong>
+        <ChatPanel {...common} language="ko" theme={dark} title="다크 테마" style={{ height: 380, marginTop: 6 }} />
+      </div>
+      <div style={box}>
+        <strong>Floating widget</strong> (on screens narrower than 480 px it opens full screen){" "}
+        <button type="button" style={btn} data-testid="layout-widget-toggle" onClick={() => setWidget((w) => !w)}>
+          {widget ? "Remove the widget" : "Show the floating widget"}
+        </button>
+        {widget && <ChatWidget {...common} defaultOpen title="Floating widget" />}
+      </div>
+    </div>
   );
 }
 
@@ -1053,7 +1295,7 @@ function Review() {
   }, []);
   return (
     <main style={{ maxWidth: 1100, margin: "0 auto", padding: 20, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", color: "#1A1D23" }}>
-      <h1 style={{ marginBottom: 4 }}>2.3 security, queue and data lifecycle review</h1>
+      <h1 style={{ marginBottom: 4 }}>2.4 security, queue, data lifecycle and chat UI review</h1>
       <p style={{ marginTop: 0 }}>
         <strong>Local development page.</strong> Users are fictional. Sign-in tokens are real JWTs signed by the local development identity provider and verified by the
         real API. Upstream search in section 5 is a <strong>FAKE</strong> service.

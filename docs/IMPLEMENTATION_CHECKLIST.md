@@ -1,4 +1,4 @@
-# Implementation checklist — 2.3.0
+# Implementation checklist — 2.4.0
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
@@ -183,6 +183,20 @@ database `chatbot_lifecycle_test`, fictional data).
 | 90 | Local review `#lifecycle`: export, delete with queue, delete during generation, clean-up failure and recovery, retention dry run and apply; dev controls refused in production | `apps/showcase/src/review.tsx`, `review-lifecycle`, `devLifecycleControls` | e2e "every lifecycle check passes"; production refusal test | ✅ |
 | 91 | Logs, backups and provider retention documented as outside deletion; no legal-certification claim | DATA_LIFECYCLE §6, §10 | review of the document | ✅ |
 
+## 2.4.0: chat UI (Stage A of [NEXT_STAGE_PLAN.md](NEXT_STAGE_PLAN.md))
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 92 | Safe Markdown: tables, code blocks (also unfinished while streaming), lists, quotes; no HTML rendered; only http(s)/mailto links; images blocked unless `allowImage` | `react/markdown.tsx` | `markdown.test.tsx` (8 tests: script/`on*` text stays inert, `javascript:` links dropped, image placeholder); `ChatPanel.test.tsx` "renders answers as safe Markdown…" | ✅ |
+| 93 | Copy answer and copy code with feedback | `react/clipboard.ts`, `CopyButton` | `ChatPanel.test.tsx` "copy says whether it worked…"; e2e "messages UI" | ✅ |
+| 94 | Edit a sent message without rewriting history; regenerate as a branch | `conversations/routes.ts`, `branchConversation` (memory and PostgreSQL), `useChat.editMessage/regenerate` | `conversations.test.ts` (20 tests, both modes: copies, idempotency, other user 404, streaming → interrupted); `ChatPanel.test.tsx`; e2e "messages UI" | ✅ |
+| 95 | Waiting messages of the original: explicit keep or cancel, never silent | `source_has_pending` | same tests; review check `msg-pending-decision` | ✅ |
+| 96 | Conversation list, search, rename | `ConversationList.tsx`, `GET ?q=`, `PATCH` | `conversations.test.ts` (search escapes `%`/`_`, rename limits); review check `msg-list-search-rename` | ✅ |
+| 97 | Inline, full page, sidebar and floating layouts; phone full screen | `ChatPanel` `layout`, `ChatWidget`, `SCOPED_CSS` | e2e "layouts: widget full screen on phone"; review `#layouts` | ✅ |
+| 98 | Light/dark/auto themes with scoped tokens; replaceable components; logo | `react/theme.ts`, `components` prop | `ChatPanel.test.tsx` "themes and layouts…", "the host can replace…"; review `#layouts` (dark Korean demo) | ✅ |
+| 99 | Keyboard focus, reduced motion, Korean IME, en/ko | `SCOPED_CSS`, `isComposing` checks, `strings.ts` | `ChatPanel.test.tsx` "…Enter during IME composition does not send"; review check `lay-a11y-css` | ⚠️ no screen-reader or automated contrast audit |
+| 100 | Local review `#messages` and `#layouts` | `apps/showcase/src/review.tsx`, project `review-messages` | e2e `review.spec.ts` | ✅ |
+
 ## Product backlog against the original requirements
 
 Status: **verified** (checked by tests or the external check) · **partial** (works with a stated gap) · **missing** ·
@@ -191,8 +205,8 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 | Area | Status | What exists | What is missing |
 |---|---|---|---|
 | Installability and onboarding | partial | Tarballs, `chatbot-server` CLI, QUICKSTART, external React/HTML/headless check (rows 65–70) | Registry publication (decision), container image, more tested platforms |
-| Flexible layouts, theme and component customization | partial | Panel and widget (position, width, height, responsive `min()` sizing), `theme` (colour, radius, font), `style`/`className`, `headerExtra`, en/ko | Custom message renderers or slots, dark mode tokens, full CSS-variable theming |
-| Markdown, code blocks, copy, edit, retry | partial | Plain text with line breaks; edit and remove **queued** messages; Retry/Skip for failed answers | Markdown and code-block rendering, copy button, editing a **sent** message |
+| Flexible layouts, theme and component customization | verified | Inline, full page, sidebar, floating (phone full screen); light/dark/auto tokens as scoped CSS variables; replaceable Markdown, CodeBlock, Sources, EmptyState; logo (rows 97–98) | Screen-reader audit |
+| Markdown, code blocks, copy, edit, retry | verified | Safe Markdown and code blocks, copy, edit a sent message and regenerate as branches, conversation list with search and rename (rows 92–96) | — |
 | Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible` and `http` **[Adapter-tested]** with fake gateways; `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row); native Anthropic/Gemini adapters |
 | Eligible fallback, cooldown, retries, deadlines, budgets | partial | Run deadline (`maxRunMs`), upstream timeouts, lease recovery, explicit Retry, client transport retries for submit, per-project rate limit, `maxActivePerOwner`, queue limit | Provider fallback chain with eligibility and cooldown, token or cost budgets per user/project |
 | RAG evidence, token budgeting, citations, evaluation | partial | Permission filter before ranking, vector + keyword (RRF), chunking, `topK`, numbered citations with revocation handling, history count limit, live test with a real embedder | Token budget for context, evidence completeness checks, a retrieval evaluation set and metrics |
@@ -208,7 +222,7 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 ## Next stage, inside chatbot-module (prioritized)
 
 **P1**
-1. **Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.
+1. ~~**Answer presentation:** safe Markdown and code blocks, copy, edit and resend a sent message.~~ Done in 2.4.0.
 2. **Multiple instances:** a shared rate limiter and JWKS cache, live tokens across processes.
 3. **Backup and restore** end to end (`pg_dump` + attachment files + ledger re-apply); basic metrics.
 4. **User-level data requests:** export or delete all of one user's conversations at once; admin deletion.

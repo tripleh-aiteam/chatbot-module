@@ -12,7 +12,7 @@ import { rrf } from "../rag/index.js";
 import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { MemoryLifecycleStore } from "../lifecycle/memory.js";
 import { MemoryQueueStore } from "../queue/memory.js";
-import type { ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
+import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
 export type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
@@ -40,12 +40,65 @@ export class MemoryConversationStore implements ConversationStore {
     return c && owns(c, owner) ? strip(c) : null;
   }
 
-  async listConversations(owner: Owner, limit = 50): Promise<Conversation[]> {
+  async listConversations(owner: Owner, limit = 50, query?: string): Promise<Conversation[]> {
+    const q = query?.toLocaleLowerCase();
+    const matches = (c: MemConversation) =>
+      !q ||
+      c.title.toLocaleLowerCase().includes(q) ||
+      (this.messages.get(c.id) ?? []).some((m) => (m.role === "user" || m.role === "assistant") && m.content.toLocaleLowerCase().includes(q));
     return [...this.conversations.values()]
-      .filter((c) => owns(c, owner))
+      .filter((c) => owns(c, owner) && matches(c))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, limit)
       .map(strip);
+  }
+
+  async renameConversation(owner: Owner, id: string, title: string): Promise<Conversation | null> {
+    const c = this.conversations.get(id);
+    if (!c || !owns(c, owner)) return null;
+    c.title = title; // not activity: updatedAt (the retention clock) is unchanged
+    return strip(c);
+  }
+
+  async branchConversation(owner: Owner, input: BranchInput): Promise<BranchResult> {
+    const src = this.conversations.get(input.sourceId);
+    if (!src || !owns(src, owner)) return { error: "not_found" };
+    const list = this.messages.get(src.id) ?? [];
+    const at = list.findIndex((m) => m.id === input.fromMessageId);
+    if (at < 0) return { error: "message_not_found" };
+    const target = list[at];
+    if (target.role !== "user") return { error: "not_a_user_message" };
+    const source = { content: target.content, attachments: target.attachments ?? [] };
+    if (input.clientRequestId) {
+      const existing = [...this.conversations.values()].find((c) => owns(c, owner) && c.clientRequestId === input.clientRequestId);
+      if (existing) {
+        if (existing.branchedFrom?.conversationId !== src.id || existing.branchedFrom.messageId !== target.id) return { error: "request_conflict" };
+        return { conversation: strip(existing), copied: this.messages.get(existing.id)?.length ?? 0, source, created: false };
+      }
+    }
+    const now = new Date().toISOString();
+    const c: MemConversation = {
+      id: randomUUID(),
+      projectId: owner.projectId,
+      tenantId: owner.tenantId,
+      userId: owner.subject,
+      title: input.title,
+      createdAt: now,
+      updatedAt: now,
+      clientRequestId: input.clientRequestId,
+      branchedFrom: { conversationId: src.id, messageId: target.id, kind: input.kind },
+    };
+    const copies = list.slice(0, at).map(
+      (m): StoredMessage => ({
+        ...structuredClone(m),
+        id: randomUUID(),
+        conversationId: c.id,
+        status: m.status === "streaming" ? "interrupted" : m.status,
+      }),
+    );
+    this.conversations.set(c.id, c);
+    this.messages.set(c.id, copies);
+    return { conversation: strip(c), copied: copies.length, source, created: true };
   }
 
   async addMessage(m: NewMessage): Promise<Message> {
@@ -279,7 +332,9 @@ function owns(c: MemConversation, o: Owner): boolean {
 }
 
 function strip(c: MemConversation): Conversation {
-  return { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
+  const out: Conversation = { id: c.id, projectId: c.projectId, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
+  if (c.branchedFrom) out.branchedFrom = { ...c.branchedFrom };
+  return out;
 }
 
 function meta(d: MemDocument): StoredDocument {

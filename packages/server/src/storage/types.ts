@@ -50,7 +50,15 @@ export interface ConversationStore {
   /** With clientRequestId, a repeated request returns the conversation the first one created (idempotent). */
   createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation>;
   getConversation(owner: Owner, id: string): Promise<Conversation | null>;
-  listConversations(owner: Owner, limit?: number): Promise<Conversation[]>;
+  /** Most recently active first. `query` keeps conversations whose title or message text contains it (any case). */
+  listConversations(owner: Owner, limit?: number, query?: string): Promise<Conversation[]>;
+  /** The owner's own conversation only (null otherwise). Not activity: the retention clock is unchanged. */
+  renameConversation(owner: Owner, id: string, title: string): Promise<Conversation | null>;
+  /**
+   * A new conversation with copies of every message of `sourceId` before `fromMessageId` (a user message). The source
+   * is never changed. Idempotent with clientRequestId.
+   */
+  branchConversation(owner: Owner, input: BranchInput): Promise<BranchResult>;
   addMessage(message: NewMessage): Promise<Message>;
   updateMessage(
     id: string,
@@ -62,6 +70,18 @@ export interface ConversationStore {
   getAttachments(owner: Owner, ids: string[]): Promise<StoredAttachment[]>;
   close(): Promise<void>;
 }
+
+export interface BranchInput {
+  sourceId: string;
+  fromMessageId: string;
+  kind: "edit" | "regenerate";
+  title: string;
+  clientRequestId?: string;
+}
+
+export type BranchResult =
+  | { conversation: Conversation; copied: number; source: { content: string; attachments: AttachmentRef[] }; created: boolean; error?: undefined }
+  | { error: "not_found" | "message_not_found" | "not_a_user_message" | "request_conflict" };
 
 export interface Storage {
   conversations: ConversationStore;

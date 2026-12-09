@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 // The local review sections run against the REAL API with fictional users signed by the dev IdP.
 // Needs development keys (`npm run auth:dev-setup`); the Playwright web server runs it with --if-missing.
-const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle"];
+const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts"];
 
 for (const id of SECTIONS) {
   test(`review page: every ${id} check passes against the real API`, async ({ page }) => {
@@ -138,4 +138,47 @@ test("lifecycle UI: export downloads a file, delete asks first and clears this t
   await expect(panel2.getByTestId("chatbot-deleted")).toHaveAttribute("data-kind", "deleted_elsewhere", { timeout: 15_000 });
   await expect(panel2.getByTestId("chatbot-turn-user")).toHaveCount(0);
   await context.close();
+});
+
+test("messages UI: Markdown answer, edit as a branch, open the original (fictional user, mock model)", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/review.html#messages");
+  const section = page.getByTestId("review-messages");
+  await section.locator("summary").first().click();
+  const panel = section.getByTestId("chatbot-panel");
+  const input = panel.getByTestId("chatbot-input");
+  await input.fill("Show me markdown");
+  await input.press("Enter");
+  const answer = panel.getByTestId("chatbot-turn-assistant").last();
+  await expect(answer).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(answer.locator("table th").first()).toHaveText("Item");
+  await expect(answer.getByTestId("chatbot-code-block")).toContainText("const total");
+  await expect(answer.locator("script, img")).toHaveCount(0);
+  await expect(answer.getByTestId("chatbot-image-blocked")).toBeVisible();
+
+  await input.fill("second question");
+  await input.press("Enter");
+  await expect(panel.getByTestId("chatbot-turn-assistant")).toHaveCount(2, { timeout: 20_000 });
+  await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await panel.getByTestId("chatbot-turn-user").last().getByTestId("chatbot-edit-message").click();
+  await panel.getByTestId("chatbot-message-edit-input").fill("second question, edited");
+  await panel.getByTestId("chatbot-message-edit-send").click();
+  await expect(panel.getByTestId("chatbot-branch-banner")).toHaveAttribute("data-kind", "edit", { timeout: 20_000 });
+  await expect(panel.getByTestId("chatbot-turn-user").getByTestId("chatbot-message-text")).toHaveText(["Show me markdown", "second question, edited"], { timeout: 20_000 });
+  await panel.getByTestId("chatbot-open-original").click();
+  await expect(panel.getByTestId("chatbot-turn-user").getByTestId("chatbot-message-text")).toHaveText(["Show me markdown", "second question"], { timeout: 20_000 });
+  // the list shows both, the branch marked
+  await panel.getByTestId("chatbot-conversations-toggle").click();
+  await expect(panel.getByTestId("chatbot-conversation-item").filter({ hasText: "↳" })).not.toHaveCount(0);
+});
+
+test("layouts: the widget opens full screen on a phone-sized viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto("/review.html#layouts");
+  await page.getByTestId("layout-widget-toggle").click();
+  const panel = page.locator(".thcb-widget [data-testid='chatbot-panel']");
+  await expect(panel).toBeVisible();
+  const box = await panel.boundingBox();
+  expect(Math.round(box!.width)).toBe(390);
+  expect(Math.round(box!.height)).toBeGreaterThanOrEqual(770);
 });

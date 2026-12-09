@@ -34,6 +34,7 @@ import { FaultInjectingAttachmentStorage } from "./lifecycle/faults.js";
 import { LifecycleError } from "./lifecycle/types.js";
 import { QueueEvents } from "./queue/events.js";
 import { registerQueueRoutes } from "./queue/routes.js";
+import { cleanTitle, registerConversationRoutes } from "./conversations/routes.js";
 import { QueueService, type QueueServiceOptions } from "./queue/service.js";
 import { QueueError } from "./queue/types.js";
 import { QueueWorker, type WorkerOptions } from "./queue/worker.js";
@@ -229,12 +230,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.get<P>("/v1/projects/:projectId/me", { preHandler: withPrincipal }, async (req) => toIdentity(req.principal!));
 
-  app.get<P>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req) => ({
-    conversations: await deps.storage.conversations.listConversations(ownerOf(req.principal!)),
-  }));
 
   app.post<P & { Body: { title?: string; clientRequestId?: string } }>("/v1/projects/:projectId/conversations", { preHandler: withPrincipal }, async (req, reply) => {
-    const title = typeof req.body?.title === "string" ? req.body.title.slice(0, 120) : "";
+    const title = cleanTitle(req.body?.title);
     const key = req.body?.clientRequestId;
     if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9._:-]{1,100}$/.test(key))) return sendError(reply, 400, "invalid_request_id", "clientRequestId: 1-100 letters, digits or . _ : -");
     reply.code(201);
@@ -242,6 +240,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   registerQueueRoutes(app, withPrincipal, queue);
+  registerConversationRoutes(app, withPrincipal, { conversations: deps.storage.conversations, queue });
   registerLifecycleRoutes(app, withPrincipal, { service: lifecycle, retention, cleanup, store: deps.storage.lifecycle, faults, devControls });
 
   app.get<{ Params: { projectId: string; conversationId: string } }>(

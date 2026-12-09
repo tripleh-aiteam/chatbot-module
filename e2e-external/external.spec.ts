@@ -71,7 +71,7 @@ test.describe(`${label} app (installed @triple-h/chatbot/react)`, () => {
     await expect(panel.getByTestId("chatbot-turn-assistant")).toHaveCount(3, { timeout: 20_000 });
     await expect(panel.getByTestId("chatbot-turn-assistant").nth(2)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
     await expect(panel.getByTestId("chatbot-queued-item")).toHaveCount(0);
-    const users = await panel.getByTestId("chatbot-turn-user").allInnerTexts();
+    const users = await panel.getByTestId("chatbot-turn-user").getByTestId("chatbot-message-text").allInnerTexts();
     expect(users.map((u) => u.split("\n")[0])).toEqual(["Give me a long answer about the kettle", "Second question: are repairs free?", "Third question: thanks"]);
 
     // the conversation is server-side: a reload shows the same turns
