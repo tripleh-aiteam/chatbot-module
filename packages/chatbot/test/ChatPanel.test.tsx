@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ChatPanel } from "../src/react/index";
-import { project as projectConfig, testApp } from "../../server/test/helpers";
+import { project as projectConfig, seedShared, testApp } from "../../server/test/helpers";
 import { ProviderError, type ChatProvider } from "../../server/src/providers/index";
 import type { Storage } from "../../server/src/storage/types";
 
@@ -626,5 +626,45 @@ describe("ChatPanel answers, copy, edit and branches, conversation list (2.4)", 
     await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
     expect(screen.getByTestId("host-markdown").textContent).toContain("ANSWER TO CUSTOM PARTS");
     expect(screen.queryByTestId("host-empty")).toBeNull();
+  });
+});
+
+describe("ChatPanel citations (2.5)", () => {
+  let citeApp: FastifyInstance;
+  let citeBase: string;
+  beforeAll(async () => {
+    const p = projectConfig({ id: "cite", greeting: { en: "Ask about kettles" }, rag: { kind: "builtin", topK: 2 }, rateLimitPerMinute: 10_000 });
+    const provider: ChatProvider = {
+      kind: "fixed",
+      async *stream() {
+        yield { type: "text", delta: "Descale every four weeks [1]. Members get 60 days [4]." };
+      },
+    };
+    const t = await testApp({ projects: [p], providerFor: () => provider, queue: { tickMs: 20 } });
+    citeApp = t.app;
+    await seedShared(t.storage, p, { sourceId: "guide", title: "Kettle care guide", text: "# Kettle care\n\n## Descaling\n\nDescale every four weeks in hard-water areas.", effectiveAt: "2026-01-01" });
+    citeBase = await citeApp.listen({ port: 0, host: "127.0.0.1" });
+  });
+  afterAll(async () => {
+    await citeApp.close();
+  });
+
+  it("marks citations that match a source, flags numbers with no source, and shows where each source is", async () => {
+    render(<ChatPanel baseUrl={citeBase} projectId="cite" userId={freshUser()} />);
+    await screen.findByText("Ask about kettles");
+    const input = screen.getByTestId("chatbot-input");
+    fireEvent.change(input, { target: { value: "How often should I descale?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("chatbot-send"));
+    });
+    await waitFor(() => expect(assistantStatuses()).toEqual(["complete"]), { timeout: 4000 });
+    const marks = screen.getAllByTestId("chatbot-cite");
+    expect(marks.map((m) => [m.getAttribute("data-index"), m.getAttribute("data-known"), m.textContent])).toEqual([
+      ["1", "true", "[1]"],
+      ["4", "false", "[4?]"],
+    ]);
+    expect(marks[0].getAttribute("title")).toBe("Kettle care guide");
+    expect(screen.getByTestId("chatbot-citation-warning").textContent).toContain("[4]");
+    expect(screen.getByTestId("chatbot-source-location").textContent).toContain("Kettle care › Descaling · effective 2026-01-01");
   });
 });

@@ -1,4 +1,4 @@
-# Implementation checklist — 2.4.0
+# Implementation checklist — 2.5.0
 
 Each requirement from the implementation brief, with the code that meets it and the evidence.
 
@@ -197,6 +197,23 @@ database `chatbot_lifecycle_test`, fictional data).
 | 99 | Keyboard focus, reduced motion, Korean IME, en/ko | `SCOPED_CSS`, `isComposing` checks, `strings.ts` | `ChatPanel.test.tsx` "…Enter during IME composition does not send"; review check `lay-a11y-css` | ⚠️ no screen-reader or automated contrast audit |
 | 100 | Local review `#messages` and `#layouts` | `apps/showcase/src/review.tsx`, project `review-messages` | e2e `review.spec.ts` | ✅ |
 
+## 2.5.0: knowledge evidence and evaluation (Stage B)
+
+Semantics: [RAG.md](RAG.md). Server tests run in memory **and** PostgreSQL mode (isolated database `chatbot_rag_test`).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 101 | Full evidence for the model, separate from people's previews | `toEvidence`, `evidenceBlock`, `Evidence` | `rag-evidence.test.ts` "the model gets the FULL passage…" (both modes) | ✅ [Adapter-tested] |
+| 102 | Model-aware token budget: evidence, attachments, history; marked cuts; citations = what was sent | `context-budget.ts`, `ChatService.prepare` | "context budget" tests; "a small context window drops…" | ⚠️ token counts are estimates (no tokenizer per model) |
+| 103 | Citation-number validation | `protocol/citations.ts`, ChatPanel marks, server log | "citation check" tests; `ChatPanel.test.tsx` "ChatPanel citations"; review `rag-unknown` | ✅ |
+| 104 | Source locations (section, page) and effective dates | `chunkDocument`, migration 007, `Citation.location` | "passages know where they are"; review `rag-location`; eval location metric | ✅ |
+| 105 | Follow-up retrieval | `rag/query.ts` `retrievalQuery` | "a follow-up is searched together…"; eval follow-up hits 2/2 on vs 0/2 off | ✅ |
+| 106 | Missing and conflicting evidence behaviour | `RULES`, `NOTHING_FOUND` | "when nothing is found the model is told so…" | ⚠️ instructions only; how well a model follows them is measured by `eval:rag --answers` (RAG.md §7) |
+| 107 | Current-version handling | `effectiveAt`, prompt rule | conflict questions in the evaluation set | ⚠️ relies on the ingester stating dates |
+| 108 | Safe reindexing with per-record failure isolation | `KnowledgeService.reindex`, `chatbot-server reindex` | "reindexing" tests (both modes, incl. pre-2.5 documents); CLI run against the dev database | ✅ |
+| 109 | Evaluation set: dev and held-out, en/ko, answerable, unanswerable, permission, conflict, follow-up; separate retrieval and answer metrics | `eval/rag`, `npm run eval:rag` | `rag-eval.test.ts` (mock); bge-m3 and snowflake-arctic-embed2 runs **[Real-local-model-tested]** | ✅ |
+| 110 | Local review `#rag` | `review.tsx`, project `review-rag` | e2e `review.spec.ts` | ✅ |
+
 ## Product backlog against the original requirements
 
 Status: **verified** (checked by tests or the external check) · **partial** (works with a stated gap) · **missing** ·
@@ -209,7 +226,7 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 | Markdown, code blocks, copy, edit, retry | verified | Safe Markdown and code blocks, copy, edit a sent message and regenerate as branches, conversation list with search and rename (rows 92–96) | — |
 | Local and cloud providers | partial | `ollama` **[Real-local-model-tested]**; `openai-compatible` and `http` **[Adapter-tested]** with fake gateways; `mock` | **No cloud provider has been called** (no [Real-cloud-provider-tested] row); native Anthropic/Gemini adapters |
 | Eligible fallback, cooldown, retries, deadlines, budgets | partial | Run deadline (`maxRunMs`), upstream timeouts, lease recovery, explicit Retry, client transport retries for submit, per-project rate limit, `maxActivePerOwner`, queue limit | Provider fallback chain with eligibility and cooldown, token or cost budgets per user/project |
-| RAG evidence, token budgeting, citations, evaluation | partial | Permission filter before ranking, vector + keyword (RRF), chunking, `topK`, numbered citations with revocation handling, history count limit, live test with a real embedder | Token budget for context, evidence completeness checks, a retrieval evaluation set and metrics |
+| RAG evidence, token budgeting, citations, evaluation | verified | Full evidence with locations and dates, token budget, citation check, follow-up retrieval, reindex, evaluation set with real local embedders (rows 101–110) | Tokenizer per model, re-ranking, a larger evaluation set |
 | PDF / Office extraction and images | missing | Text-like files are read; PDF and images are accepted and stored | PDF and Office text extraction, image understanding (vision models), antivirus hook |
 | Voice, transcription, speech | missing in v2 | Legacy 1.x `ChatbotOverlay` only | v2 voice input and speech output |
 | Menu registry, navigation, authorized tools | partial | `navigate` and `ui_command` actions, sanitized, stored, run only on click through the host's `onAction` / registered `commands` (verified externally) | A declared menu registry per project, server-side authorization of tool calls, tools with server effects |
@@ -230,7 +247,7 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 **P2**
 5. **Attachments:** PDF and Office text extraction, images for vision-capable models, antivirus hook.
 6. **Provider fallback** with eligibility and cooldown, and token or cost budgets.
-7. **RAG quality:** context token budget, retrieval evaluation set.
+7. ~~**RAG quality:** context token budget, retrieval evaluation set.~~ Done in 2.5.0.
 8. **Operations:** admin API/UI for paused conversations; container image for the server.
 
 **P3**

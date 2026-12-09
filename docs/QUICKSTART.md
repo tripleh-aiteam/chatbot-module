@@ -19,7 +19,7 @@ npm ci
 npm run pack:check            # clean build + npm pack + content checks -> .data/pack/*.tgz
 ```
 
-You get `triple-h-chatbot-2.4.0.tgz` (browser / React / headless) and `triple-h-chatbot-server-2.4.0.tgz`
+You get `triple-h-chatbot-2.5.0.tgz` (browser / React / headless) and `triple-h-chatbot-server-2.5.0.tgz`
 (reference backend). Copy them to wherever your application can reach them.
 
 Supported: Node ≥ 20.11 (tested on 24.13), React 18 or 19 (tested on 19), PostgreSQL 16 with pgvector (tested),
@@ -31,7 +31,7 @@ current Chrome (tested); other evergreen browsers are expected to work but are n
 
 ```sh
 mkdir chat-backend && cd chat-backend && npm init -y
-npm install /path/to/triple-h-chatbot-server-2.4.0.tgz /path/to/triple-h-chatbot-2.4.0.tgz
+npm install /path/to/triple-h-chatbot-server-2.5.0.tgz /path/to/triple-h-chatbot-2.5.0.tgz
 cp node_modules/@triple-h/chatbot-server/projects.example.json projects.json
 ```
 
@@ -86,7 +86,7 @@ The external check uses a clearly labelled fictional sign-in service for this:
 ## 3a. React
 
 ```sh
-npm install /path/to/triple-h-chatbot-2.4.0.tgz      # react and react-dom 18 or 19 are peer dependencies
+npm install /path/to/triple-h-chatbot-2.5.0.tgz      # react and react-dom 18 or 19 are peer dependencies
 ```
 
 ```tsx
@@ -109,7 +109,7 @@ Working example: [examples/consumers/react-app](../examples/consumers/react-app)
 ## 3b. Plain HTML (no build tool)
 
 ```sh
-npm install /path/to/triple-h-chatbot-2.4.0.tgz
+npm install /path/to/triple-h-chatbot-2.5.0.tgz
 cp node_modules/@triple-h/chatbot/dist/embed/chatbot-embed.js public/vendor/
 ```
 
@@ -135,7 +135,7 @@ The widget renders in a Shadow DOM, so page styles do not leak in. Working examp
 ## 3c. Headless (Node ≥ 20.11 or any browser code)
 
 ```sh
-npm install /path/to/triple-h-chatbot-2.4.0.tgz      # React is not needed
+npm install /path/to/triple-h-chatbot-2.5.0.tgz      # React is not needed
 ```
 
 ```js

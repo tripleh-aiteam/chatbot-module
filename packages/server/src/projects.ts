@@ -133,7 +133,8 @@ export type RagConfig =
       queryField?: string;
       topKField?: string;
       resultsPath?: string;
-      map?: { sourceId?: string; title?: string; snippet?: string; url?: string; score?: string };
+      /** Field paths in each result. `text` (full passage for the model), `page`, `section` and `effectiveAt` are 2.5. */
+      map?: { sourceId?: string; title?: string; snippet?: string; text?: string; url?: string; score?: string; page?: string; section?: string; effectiveAt?: string };
       headers?: Record<string, string>;
       timeoutMs?: number;
       /** Required for verified projects: how the upstream learns who is searching. */
@@ -160,6 +161,17 @@ export interface ProjectConfig {
   auth: AuthConfig;
   knowledge?: KnowledgePolicy;
   historyMessages?: number;
+  /**
+   * Model-aware context budget (2.5, see docs/RAG.md). `window`: the model's context window in tokens (default 8192).
+   * `answerTokens`: kept free for the answer (default 1024). `evidenceTokens`: most tokens of retrieved passages
+   * (default 2500). Earlier conversation gets what is left, newest first.
+   */
+  context?: { window?: number; answerTokens?: number; evidenceTokens?: number };
+  /**
+   * Retrieval behaviour (2.5). `followUpQuery` (default true): a short or referring follow-up ("how much is it?") is
+   * searched together with the previous user message. The model still answers the user's own words.
+   */
+  retrieval?: { followUpQuery?: boolean };
   rateLimitPerMinute?: number;
   /** Allow document management from browsers (default false: server-to-server only). Identity is required either way. */
   allowBrowserIngest?: boolean;
@@ -270,9 +282,24 @@ function validateProject(p: ProjectConfig): void {
     throw new Error(`${where}: queue.maxPending must be an integer from 1 to 100`);
   }
   validateRetention(p, where);
+  validateContext(p, where);
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);
   validateAuth(p, where);
+}
+
+function validateContext(p: ProjectConfig, where: string): void {
+  const c = p.context;
+  if (c !== undefined) {
+    const int = (v: unknown, min: number, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= min && (v as number) <= max);
+    if (!c || typeof c !== "object") throw new Error(`${where}: context must be an object`);
+    if (!int(c.window, 1024, 2_000_000)) throw new Error(`${where}: context.window must be an integer from 1024 to 2000000`);
+    if (!int(c.answerTokens, 64, 200_000)) throw new Error(`${where}: context.answerTokens must be an integer from 64 to 200000`);
+    if (!int(c.evidenceTokens, 0, 1_000_000)) throw new Error(`${where}: context.evidenceTokens must be an integer from 0 to 1000000`);
+    if ((c.answerTokens ?? 1024) >= (c.window ?? 8192)) throw new Error(`${where}: context.answerTokens must be smaller than context.window`);
+  }
+  const fq = p.retrieval?.followUpQuery;
+  if (fq !== undefined && typeof fq !== "boolean") throw new Error(`${where}: retrieval.followUpQuery must be true or false`);
 }
 
 function validateRetention(p: ProjectConfig, where: string): void {

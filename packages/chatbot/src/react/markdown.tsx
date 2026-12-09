@@ -21,6 +21,8 @@ export type Inline =
   | { t: "em" | "strong" | "del"; c: Inline[] }
   | { t: "link"; href: string; c: Inline[] }
   | { t: "image"; src: string; alt: string }
+  /** Citation marker "[1]" or "[1, 2]" (2.5). */
+  | { t: "cite"; n: number[] }
   | { t: "br" };
 
 export type Align = "left" | "center" | "right" | null;
@@ -238,6 +240,13 @@ export function parseInline(text: string, depth = 0): Inline[] {
         i = img.end;
         continue;
       }
+      const cite = ch === "[" && !/[\p{L}\p{N}_]$/u.test(buf) ? /^\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()/.exec(rest) : null;
+      if (cite) {
+        flush();
+        out.push({ t: "cite", n: cite[1].split(",").map((x) => Number(x.trim())) });
+        i += cite[0].length;
+        continue;
+      }
       const link = ch === "[" ? bracket(text, i) : null;
       if (link) {
         flush();
@@ -333,7 +342,7 @@ export function safeHref(url: string): boolean {
 
 /** Plain text of a block list (for copy-as-text and accessible labels). */
 export function plainText(blocks: Block[]): string {
-  const inl = (c: Inline[]): string => c.map((n) => (n.t === "text" || n.t === "code" ? n.v : n.t === "br" ? "\n" : n.t === "image" ? n.alt : inl(n.c))).join("");
+  const inl = (c: Inline[]): string => c.map((n) => (n.t === "text" || n.t === "code" ? n.v : n.t === "br" ? "\n" : n.t === "image" ? n.alt : n.t === "cite" ? `[${n.n.join(", ")}]` : inl(n.c))).join("");
   return blocks
     .map((b) => {
       switch (b.t) {
@@ -361,17 +370,22 @@ export interface MarkdownProps {
   allowImage?: (src: string) => boolean;
   /** Replace how code blocks look (the copy button is part of the default). */
   renderCode?: (block: { lang: string; code: string; open: boolean }) => ReactNode;
+  /**
+   * Sources given with this answer (2.5): "[n]" markers become citation marks. A number with no matching source is
+   * shown as unverified. Without this prop, markers stay plain text.
+   */
+  citations?: { index: number; title: string }[];
   /** Text for the default code block and blocked images. */
-  labels?: { imageBlocked: string; code: string };
+  labels?: { imageBlocked: string; code: string; unknownSource?: string };
 }
 
 /** Render Markdown safely (see the file comment). */
-export function Markdown({ text, allowImage, renderCode, labels = { imageBlocked: "External image not loaded", code: "code" } }: MarkdownProps) {
+export function Markdown({ text, allowImage, renderCode, citations, labels = { imageBlocked: "External image not loaded", code: "code", unknownSource: "No source with this number was given" } }: MarkdownProps) {
   const blocks = parseMarkdown(text);
-  return <div className="thcb-md">{blocks.map((b, k) => renderBlock(b, k, { allowImage, renderCode, labels }))}</div>;
+  return <div className="thcb-md">{blocks.map((b, k) => renderBlock(b, k, { allowImage, renderCode, labels, citations }))}</div>;
 }
 
-type Ctx = Required<Pick<MarkdownProps, "labels">> & Pick<MarkdownProps, "allowImage" | "renderCode">;
+type Ctx = Required<Pick<MarkdownProps, "labels">> & Pick<MarkdownProps, "allowImage" | "renderCode" | "citations">;
 
 function renderBlock(b: Block, key: number, ctx: Ctx): ReactNode {
   switch (b.t) {
@@ -439,6 +453,29 @@ function renderInline(nodes: Inline[], ctx: Ctx): ReactNode[] {
         return <Fragment key={k}>{n.v}</Fragment>;
       case "br":
         return <br key={k} />;
+      case "cite": {
+        if (!ctx.citations) return <Fragment key={k}>[{n.n.join(", ")}]</Fragment>;
+        return (
+          <Fragment key={k}>
+            {n.n.map((num, j) => {
+              const source = ctx.citations!.find((c) => c.index === num);
+              return (
+                <sup
+                  key={j}
+                  className={source ? "thcb-cite" : "thcb-cite thcb-cite-unknown"}
+                  data-testid="chatbot-cite"
+                  data-index={num}
+                  data-known={source ? "true" : "false"}
+                  title={source ? source.title : ctx.labels.unknownSource ?? "No source with this number was given"}
+                >
+                  [{num}
+                  {source ? "" : "?"}]
+                </sup>
+              );
+            })}
+          </Fragment>
+        );
+      }
       case "code":
         return (
           <code key={k} className="thcb-code">

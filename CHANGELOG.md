@@ -24,6 +24,54 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.5.0] — 2026-12-09
+
+### Knowledge evidence, context budget, citation check and evaluation set
+
+Details: [docs/RAG.md](docs/RAG.md).
+
+#### Server
+- **Migration `007_rag_evidence.sql`:**
+  - `documents.body` (the text as ingested, for reindexing) and `documents.effective_at`;
+  - `chunks.section`, `chunks.page` and `chunks.heading`; keyword search now also covers the title and section.
+- **Passages know where they are:** section (nearest heading and its parent) and page (form feeds). A passage never
+  spans two.
+- **Full evidence for the model:** the model gets whole passages with title, location and effective date. People
+  still get a 400-character preview. Upstream search services may return `text`, `page`, `section` and
+  `effectiveAt` (`rag.map`).
+- **Context budget per project** (`context.window`, `answerTokens`, `evidenceTokens`): evidence best-first, then
+  attachments, then history newest-first. Cut parts are marked; citations match exactly what the model got. A message
+  that cannot fit at all fails with the error code `input_too_large`.
+- **Follow-up retrieval:** short or referring follow-ups are searched with the previous question
+  (`retrieval.followUpQuery`, default on).
+- **Instructions:** use only citation numbers that appear in the context; say when sources disagree and prefer the
+  most recent effective date; an explicit "nothing found" note when the search found nothing.
+- **Keyword search** ignores common English function words.
+- **Citation check:** unknown numbers in an answer are logged (numbers only).
+- **`chatbot-server reindex --project --tenant`:** rebuilds documents from their stored text, each in its own
+  transaction; failures are isolated and reported by code.
+- `POST …/documents` accepts `effectiveAt` (YYYY-MM-DD; `400 invalid_effective_at`).
+- Mock provider, development fault `[badcite]`: the answer cites a number that was not given.
+
+#### Client and React
+- `Citation.location { page?, section? }` and `Citation.effectiveAt`; `checkCitations()` and `citationMarkers()` in
+  the protocol.
+- Citation markers in answers: known ones show the source title; unknown ones show as `[n?]` with a note.
+- The source list shows page, section and effective date.
+- `ChatClient.addDocument({ effectiveAt })`.
+
+#### Evaluation
+- `packages/server/eval/rag`: a fictional corpus with 20 development and 16 held-out questions (English and Korean;
+  answerable, unanswerable, permission, conflict and follow-up questions).
+- `npm run eval:rag` with a mock or real local embedder, and optionally real local answers.
+- `rag-eval.test.ts` keeps the measured baseline and zero leaks in every test run.
+
+#### Review
+- Local review section `#rag`: locations, citation check, unknown citation, follow-up and permission filtering.
+- The isolation and revocation checks now count only the document under test. An unrelated readable document that
+  matched by chance (the mock embedder hashes words into 256 slots) failed one memory-mode run. The permission rule
+  checked is unchanged.
+
 ## [2.4.0] — 2026-12-09
 
 ### Chat UI: Markdown, branches, conversation list, layouts and themes

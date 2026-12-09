@@ -1,4 +1,4 @@
-# @triple-h/chatbot — reusable, project-aware chatbot platform (2.4.0)
+# @triple-h/chatbot — reusable, project-aware chatbot platform (2.5.0)
 
 A reusable chat module, built and verified as an **independent product**, so no application builds its own
 chatbot again. Applications such as Digital Twin, Law Agent, LRT/HRT or Meeting Agent are possible future

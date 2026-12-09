@@ -5,7 +5,7 @@ import type { Principal } from "../auth/types.js";
 import { createEmbedder, type Embedder } from "../embeddings/index.js";
 import type { ProjectConfig, RagConfig } from "../projects.js";
 import { ensureOk, fetchWithTimeout, getPath, resolveHeaders } from "../providers/http-util.js";
-import { RetrievalError, type KnowledgeStore, type Retriever, type StoredChunk } from "./types.js";
+import { RetrievalError, type ChunkPiece, type Evidence, type KnowledgeStore, type Retriever, type StoredChunk } from "./types.js";
 
 export * from "./types.js";
 
@@ -35,6 +35,52 @@ export function chunkText(text: string, maxChars = 900, overlap = 120): string[]
   return out;
 }
 
+export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
+/** At most this much of a passage reaches the model from an upstream search service (characters). */
+export const MAX_EVIDENCE_CHARS = 6_000;
+const PREVIEW_CHARS = 400;
+
+/**
+ * Split a document into passages that remember WHERE they are (2.5):
+ * - pages: a form feed (\f) starts a new page, as text extracted from PDFs marks them. Without one, no page is set.
+ * - sections: the nearest Markdown heading above the passage, with its parent ("Guide › Descaling").
+ * A passage never spans two sections or two pages, so its location is exact.
+ */
+export function chunkDocument(text: string, maxChars = 900, overlap = 120): ChunkPiece[] {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const pages = normalized.split("\f");
+  const paged = pages.length > 1;
+  const out: ChunkPiece[] = [];
+  const trail: string[] = [];
+  pages.forEach((pageText, p) => {
+    let body: string[] = [];
+    const flush = () => {
+      const section = trail.filter(Boolean).slice(-2).join(" › ") || undefined;
+      for (const content of chunkText(body.join("\n"), maxChars, overlap)) out.push({ content, section, page: paged ? p + 1 : undefined });
+      body = [];
+    };
+    for (const line of pageText.split("\n")) {
+      const h = HEADING.exec(line.trim());
+      if (h) {
+        flush();
+        const level = h[1].length;
+        trail.length = level - 1;
+        trail[level - 1] = h[2].trim().slice(0, 120);
+        continue;
+      }
+      body.push(line);
+    }
+    flush();
+  });
+  return out;
+}
+
+/** The text that is embedded for a passage: its document title and section help retrieval; the stored content stays the passage. */
+export function embeddingText(title: string, piece: ChunkPiece): string {
+  return [title, piece.section, piece.content].filter(Boolean).join("\n");
+}
+
 /** Reciprocal rank fusion of several ranked lists (k = 60, the usual constant). */
 export function rrf<T>(lists: T[][], key: (item: T) => string, k = 60): { item: T; score: number }[] {
   const scores = new Map<string, { item: T; score: number }>();
@@ -49,16 +95,36 @@ export function rrf<T>(lists: T[][], key: (item: T) => string, k = 60): { item: 
   return [...scores.values()].sort((a, b) => b.score - a.score);
 }
 
-export function toCitations(chunks: StoredChunk[]): Citation[] {
+export function preview(text: string): string {
+  return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text;
+}
+
+function location(page?: number, section?: string): Citation["location"] {
+  if (!page && !section) return undefined;
+  return { ...(page ? { page } : {}), ...(section ? { section } : {}) };
+}
+
+/** Passages -> evidence: the full passage for the model, a short preview and its location for people. */
+export function toEvidence(chunks: StoredChunk[]): Evidence[] {
   return chunks.map((c, i) => ({
-    index: i + 1,
-    sourceId: c.sourceId,
-    documentId: c.documentId,
-    title: c.title,
-    snippet: c.content.length > 400 ? `${c.content.slice(0, 400)}…` : c.content,
-    url: c.url,
-    score: Number(c.score.toFixed(4)),
+    text: c.content,
+    citation: {
+      index: i + 1,
+      sourceId: c.sourceId,
+      documentId: c.documentId,
+      title: c.title,
+      snippet: preview(c.content),
+      url: c.url,
+      score: Number(c.score.toFixed(4)),
+      location: location(c.page, c.section),
+      effectiveAt: c.effectiveAt,
+    },
   }));
+}
+
+/** @deprecated since 2.5: previews only; use toEvidence so the model gets the full passages. */
+export function toCitations(chunks: StoredChunk[]): Citation[] {
+  return toEvidence(chunks).map((e) => e.citation);
 }
 
 /** Embedders per project (built-in store). */
@@ -85,12 +151,12 @@ export class BuiltinRetriever implements Retriever {
     private readonly embedders = new EmbedderRegistry(),
   ) {}
 
-  async retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Citation[]> {
+  async retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Evidence[]> {
     const rag = project.rag as Extract<RagConfig, { kind: "builtin" }>;
     const embedder = this.embedders.for(project);
     const [vector] = await embedder.embed([query], signal);
     const hits = await this.store.search(readerOf(principal), query, vector, embedder.id, rag.topK ?? 4);
-    return toCitations(hits);
+    return toEvidence(hits);
   }
 }
 
@@ -104,7 +170,7 @@ export class BuiltinRetriever implements Retriever {
 export class HttpRetriever implements Retriever {
   readonly kind = "http";
 
-  async retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Citation[]> {
+  async retrieve(project: ProjectConfig, principal: Principal, query: string, signal: AbortSignal): Promise<Evidence[]> {
     const rag = project.rag as Extract<RagConfig, { kind: "http" }>;
     const topK = rag.topK ?? 4;
     const body = { [rag.queryField ?? "query"]: query, [rag.topKField ?? "top_k"]: topK };
@@ -135,14 +201,25 @@ export class HttpRetriever implements Retriever {
     const m = rag.map ?? {};
     return results.slice(0, topK).map((r, i) => {
       const snippet = String(getPath(r, m.snippet ?? "snippet") ?? getPath(r, "text") ?? "");
+      // the full passage for the model when the service returns one (map.text, default "text"); else the snippet
+      const full = getPath(r, m.text ?? "text");
+      const text = (typeof full === "string" && full.trim() ? full : snippet).slice(0, MAX_EVIDENCE_CHARS);
       const score = Number(getPath(r, m.score ?? "score"));
+      const page = Number(getPath(r, m.page ?? "page"));
+      const section = getPath(r, m.section ?? "section");
+      const effectiveAt = getPath(r, m.effectiveAt ?? "effective_at");
       return {
-        index: i + 1,
-        sourceId: String(getPath(r, m.sourceId ?? "id") ?? i + 1),
-        title: String(getPath(r, m.title ?? "title") ?? `Result ${i + 1}`),
-        snippet: snippet.length > 400 ? `${snippet.slice(0, 400)}…` : snippet,
-        url: typeof getPath(r, m.url ?? "url") === "string" ? (getPath(r, m.url ?? "url") as string) : undefined,
-        score: Number.isFinite(score) ? score : undefined,
+        text,
+        citation: {
+          index: i + 1,
+          sourceId: String(getPath(r, m.sourceId ?? "id") ?? i + 1),
+          title: String(getPath(r, m.title ?? "title") ?? `Result ${i + 1}`),
+          snippet: preview(snippet || text),
+          url: typeof getPath(r, m.url ?? "url") === "string" ? (getPath(r, m.url ?? "url") as string) : undefined,
+          score: Number.isFinite(score) ? score : undefined,
+          location: location(Number.isInteger(page) && page > 0 ? page : undefined, typeof section === "string" && section.trim() ? section.trim().slice(0, 120) : undefined),
+          effectiveAt: typeof effectiveAt === "string" && ISO_DATE.test(effectiveAt) ? effectiveAt : undefined,
+        },
       };
     });
   }

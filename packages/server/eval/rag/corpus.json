@@ -1,0 +1,84 @@
+{
+  "about": "Fictional knowledge base of 'Brightleaf Home Appliances' (an invented company) for the RAG evaluation. No real organisation, person or product.",
+  "documents": [
+    {
+      "sourceId": "returns-policy-2025",
+      "title": "Returns policy (2025)",
+      "effectiveAt": "2025-03-01",
+      "access": { "visibility": "project" },
+      "text": "# Returns policy\n\nEffective 1 March 2025.\n\n## Time limit\n\nCustomers may return an unused product within 30 days of delivery for a full refund.\n\n## Condition\n\nThe product must be in its original packaging. Opened filters cannot be returned for hygiene reasons."
+    },
+    {
+      "sourceId": "returns-policy-2026",
+      "title": "Returns policy (2026)",
+      "effectiveAt": "2026-01-01",
+      "access": { "visibility": "project" },
+      "text": "# Returns policy\n\nEffective 1 January 2026. This version replaces the 2025 policy.\n\n## Time limit\n\nCustomers may return an unused product within 45 days of delivery for a full refund. Members of the Brightleaf Club get 60 days.\n\n## Condition\n\nThe product must be in its original packaging. Opened filters cannot be returned for hygiene reasons."
+    },
+    {
+      "sourceId": "warranty",
+      "title": "Warranty terms",
+      "access": { "visibility": "project" },
+      "text": "# Warranty terms\n\n## Coverage\n\nAll Brightleaf kettles carry a two-year warranty against manufacturing defects. Water filters carry a six-month warranty.\n\n## Exclusions\n\nThe warranty does not cover limescale damage caused by skipping descaling, dropped products, or use with voltages other than 220 V."
+    },
+    {
+      "sourceId": "descaling-guide",
+      "title": "Kettle care and descaling guide",
+      "access": { "visibility": "project" },
+      "text": "# Kettle care and descaling guide\n\n## Daily care\n\nEmpty the kettle after use and leave the lid open so it dries. Wipe the outside with a soft cloth.\n\n## Descaling\n\nDescale every four weeks in hard-water areas. Fill the kettle halfway with equal parts white vinegar and water, boil once, leave it for one hour, then rinse three times with clean water.\n\n## Troubleshooting\n\nError code E3 means the kettle was switched on while empty; let it cool for ten minutes before refilling. Error code E7 means the base sensor is dirty; wipe the contact ring with a dry cloth."
+    },
+    {
+      "sourceId": "product-catalogue",
+      "title": "Product catalogue 2026",
+      "access": { "visibility": "project" },
+      "text": "Product catalogue 2026\n\nKettle K-200: 1.7 litres, 2,200 W, stainless steel, keep-warm for 30 minutes. Price 59,000 won.\f Water filter F-10: replaces the kettle's limescale filter; one filter lasts about two months. Price 9,000 won for a pack of three.\f Kettle K-300: 1.2 litres, 1,800 W, glass body with temperature presets at 70, 80, 90 and 100 degrees. Price 89,000 won."
+    },
+    {
+      "sourceId": "support-hours",
+      "title": "Customer support hours",
+      "access": { "visibility": "project" },
+      "text": "# Customer support hours\n\nThe support line is open Monday to Friday from 9:00 to 18:00 Korean time, closed on public holidays. Chat support answers within one business day. Phone: the number printed on the warranty card."
+    },
+    {
+      "sourceId": "shipping-ko",
+      "title": "배송 안내",
+      "access": { "visibility": "project" },
+      "text": "# 배송 안내\n\n## 배송 기간\n\n서울과 경기 지역은 주문 후 1~2일, 제주와 도서 지역은 3~5일이 걸립니다.\n\n## 배송비\n\n5만 원 이상 주문하면 배송비가 무료입니다. 그보다 적으면 배송비는 3,000원입니다."
+    },
+    {
+      "sourceId": "repair-ko",
+      "title": "A/S 수리 접수 절차",
+      "access": { "visibility": "project" },
+      "text": "# A/S 수리 접수 절차\n\n## 접수 방법\n\n고객센터 채팅이나 전화로 접수합니다. 제품 일련번호와 구매 영수증이 필요합니다.\n\n## 처리 기간\n\n접수 후 택배로 제품을 보내면 영업일 기준 7일 안에 수리하여 돌려보냅니다. 보증 기간이 지난 제품은 부품비와 공임 2만 원이 청구됩니다."
+    },
+    {
+      "sourceId": "salary-bands",
+      "title": "Salary bands 2026 (HR only)",
+      "access": { "visibility": "restricted", "groups": ["hr"] },
+      "text": "# Salary bands 2026\n\nConfidential. Support agent band S2: 38 to 44 million won per year. Team lead band S4: 55 to 63 million won per year. Bands are reviewed every January."
+    },
+    {
+      "sourceId": "incident-notes-alice",
+      "title": "Alice's notes on the March outage",
+      "access": { "visibility": "private", "owner": "alice" },
+      "text": "# March outage notes\n\nPrivate notes. The order website was down for two hours on 14 March because the payment gateway certificate expired. Follow-up: automate certificate renewal."
+    },
+    {
+      "sourceId": "picnic",
+      "title": "Company picnic",
+      "access": { "visibility": "project" },
+      "text": "# Company picnic\n\nThe spring picnic is on 16 May at Riverside Park. Bring a hat; lunch is provided. Families are welcome."
+    },
+    {
+      "sourceId": "coffee-machine",
+      "title": "Office coffee machine",
+      "access": { "visibility": "project" },
+      "text": "# Office coffee machine\n\nThe office coffee machine on the third floor needs its drip tray emptied every afternoon. Beans are ordered every Monday."
+    }
+  ],
+  "users": {
+    "staff": { "groups": ["staff"] },
+    "hr": { "groups": ["staff", "hr"] },
+    "alice": { "groups": ["staff"] }
+  }
+}

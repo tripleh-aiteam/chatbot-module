@@ -24,7 +24,7 @@ import { SERVER_VERSION, type ServerConfig } from "./config.js";
 import { publicProjectInfo, type ProjectConfig, type ProjectRegistry } from "./projects.js";
 import type { ChatProvider, PromptMessage } from "./providers/index.js";
 import { BuiltinRetriever, EmbedderRegistry, HttpRetriever } from "./rag/index.js";
-import { KnowledgeError, KnowledgeService } from "./rag/knowledge.js";
+import { KnowledgeError, KnowledgeService, validDate } from "./rag/knowledge.js";
 import { publicAttachment } from "./storage/memory.js";
 import type { Storage } from "./storage/types.js";
 import { visibleMessages } from "./lifecycle/export.js";
@@ -448,15 +448,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return true;
   };
 
-  type DocBody = { sourceId?: string; title?: string; text?: string; url?: string; visibility?: unknown; users?: unknown; groups?: unknown };
+  type DocBody = { sourceId?: string; title?: string; text?: string; url?: string; effectiveAt?: unknown; visibility?: unknown; users?: unknown; groups?: unknown };
   app.post<P & { Body: DocBody }>("/v1/projects/:projectId/documents", { preHandler: withPrincipal }, async (req, reply) => {
     if (!builtinOnly(req, reply) || !browserManagementAllowed(req, reply)) return reply;
     const { title, text, url } = req.body ?? {};
     if (typeof title !== "string" || !title.trim() || typeof text !== "string" || !text.trim()) return sendError(reply, 400, "invalid_document", "title and text are required.");
     if (text.length > 200_000) return sendError(reply, 413, "document_too_large", "text is longer than 200,000 characters; split it.");
+    const effectiveAt = req.body.effectiveAt;
+    if (effectiveAt !== undefined && !validDate(effectiveAt)) return sendError(reply, 400, "invalid_effective_at", "effectiveAt must be a date like 2026-01-31.");
     const sourceId = typeof req.body.sourceId === "string" && req.body.sourceId ? req.body.sourceId.slice(0, 200) : randomUUID();
     const access = req.body.visibility === undefined ? undefined : { visibility: req.body.visibility, users: req.body.users, groups: req.body.groups };
-    const info = await knowledge.ingest(req.project!, req.principal!, { sourceId, title: title.slice(0, 300), text, url: typeof url === "string" ? url : undefined }, access);
+    const info = await knowledge.ingest(req.project!, req.principal!, { sourceId, title: title.slice(0, 300), text, url: typeof url === "string" ? url : undefined, effectiveAt: effectiveAt as string | undefined }, access);
     reply.code(201);
     return info;
   });
@@ -490,7 +492,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.post<P & { Body: { query?: string } }>("/v1/projects/:projectId/search", { preHandler: withPrincipal }, async (req, reply) => {
     const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
     if (!query) return sendError(reply, 400, "empty_query", "query is empty.");
-    return { results: await chat.retrieve(req.project!, req.principal!, query.slice(0, 2000), new AbortController().signal) };
+    return { results: (await chat.retrieve(req.project!, req.principal!, query.slice(0, 2000), new AbortController().signal)).map((e) => e.citation) };
   });
 
   // --- legacy 1.x compatibility (stateless; agentId = projectId; same identity rules) ---------------------------------

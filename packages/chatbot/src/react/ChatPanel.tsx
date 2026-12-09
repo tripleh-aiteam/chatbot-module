@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentType, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { AttachmentRef, ChatAction, Citation } from "../client/index.js";
+import { checkCitations, type AttachmentRef, type ChatAction, type Citation } from "../client/index.js";
 import { copyText } from "./clipboard.js";
 import { ConversationList } from "./ConversationList.js";
 import { Markdown } from "./markdown.js";
@@ -713,6 +713,8 @@ function TurnView(p: TurnProps) {
   const streaming = turn.status === "streaming";
   const settled = !streaming;
   const MarkdownView = components?.Markdown;
+  // numbers the answer cites that match no source given with it (checked again on every render, also for restored answers)
+  const unknownCitations = mine || streaming ? [] : checkCitations(turn.text, turn.citations).unknown;
   const body = mine ? (
     turn.text
   ) : MarkdownView ? (
@@ -721,7 +723,8 @@ function TurnView(p: TurnProps) {
     <Markdown
       text={turn.text}
       allowImage={p.allowImage}
-      labels={{ imageBlocked: t.imageBlocked, code: t.code }}
+      citations={turn.citations ?? []}
+      labels={{ imageBlocked: t.imageBlocked, code: t.code, unknownSource: t.unknownSource }}
       renderCode={(b) => (components?.CodeBlock ? <components.CodeBlock lang={b.lang} code={b.code} open={b.open} /> : <CodeBlock {...b} t={t} />)}
     />
   );
@@ -800,7 +803,12 @@ function TurnView(p: TurnProps) {
           )}
         </div>
       )}
-      {turn.citations?.length ? components?.Sources ? <components.Sources citations={turn.citations} label={t.sources} /> : <Sources citations={turn.citations} label={t.sources} /> : null}
+      {!mine && settled && unknownCitations.length > 0 && (
+        <div role="note" data-testid="chatbot-citation-warning" className="thcb-muted" style={{ fontSize: 12, maxWidth: "85%" }}>
+          ⚠ {t.citationUnknown(unknownCitations)}
+        </div>
+      )}
+      {turn.citations?.length ? components?.Sources ? <components.Sources citations={turn.citations} label={t.sources} /> : <Sources citations={turn.citations} label={t.sources} t={t} /> : null}
       {turn.actions?.map((a, i) =>
         a.type === "suggest_replies" ? (
           <div key={i} style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -854,7 +862,11 @@ function CodeBlock({ lang, code, t }: { lang: string; code: string; open: boolea
   );
 }
 
-function Sources({ citations, label }: { citations: Citation[]; label: string }) {
+function where(c: Citation, t: Pick<ChatText, "page" | "effective">): string {
+  return [c.location?.page ? `${t.page} ${c.location.page}` : "", c.location?.section ?? "", c.effectiveAt ? `${t.effective} ${c.effectiveAt}` : ""].filter(Boolean).join(" · ");
+}
+
+function Sources({ citations, label, t }: { citations: Citation[]; label: string; t: Pick<ChatText, "page" | "effective"> }) {
   return (
     <details data-testid="chatbot-sources" style={{ fontSize: 12, maxWidth: "85%" }}>
       <summary className="thcb-muted" style={{ cursor: "pointer" }}>
@@ -869,6 +881,12 @@ function Sources({ citations, label }: { citations: Citation[]; label: string })
               </a>
             ) : (
               <strong>{c.title}</strong>
+            )}
+            {where(c, t) && (
+              <span className="thcb-muted" data-testid="chatbot-source-location">
+                {" "}
+                — {where(c, t)}
+              </span>
             )}
             <div className="thcb-muted">{c.snippet}</div>
           </li>

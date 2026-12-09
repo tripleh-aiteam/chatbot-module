@@ -1,6 +1,6 @@
 /**
  * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue, #lifecycle,
- * #messages, #layouts.
+ * #messages, #layouts, #rag.
  *
  * Every check calls the REAL chatbot API. Identities are FICTIONAL users whose tokens are signed by the local
  * development identity provider (scripts/dev-idp.mjs, keys from `npm run auth:dev-setup`). Choosing a user here does
@@ -8,7 +8,7 @@
  */
 import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatClient, ChatbotError } from "@triple-h/chatbot/client";
+import { ChatClient, ChatbotError, checkCitations } from "@triple-h/chatbot/client";
 import { ChatPanel, ChatWidget, parseMarkdown, type ChatTheme } from "@triple-h/chatbot/react";
 
 const API = (import.meta.env.VITE_CHATBOT_API_URL ?? "http://127.0.0.1:4311").replace(/\/$/, "");
@@ -218,11 +218,14 @@ const ISOLATION: Check[] = [
       const word = `quokka${RUN}`;
       const doc = await as("alice").addDocument({ title: `Alice private ${RUN}`, text: `The ${word} budget is 12 fictional coins.` });
       const listed = (await as("bob").listDocuments()).some((d) => d.id === doc.id);
-      const hits = (await as("bob").search(`${word} budget`)).length;
+      const results = await as("bob").search(`${word} budget`);
+      // other documents Bob may read can match (the mock embedder hashes words into 256 slots); only Alice's counts
+      const hits = results.filter((r) => r.documentId === doc.id).length;
+      const others = results.length - hits;
       const open = await statusOf(as("bob").openDocument(doc.id));
       const answer = await as("bob").send({ message: `What is the ${word} budget?` });
       const cited = (answer.message.citations ?? []).some((c) => c.documentId === doc.id);
-      return ok(doc.visibility === "private" && !listed && hits === 0 && open === 404 && !cited, `visibility=${doc.visibility}; listed=${listed}; hits=${hits}; open=${open}; cited=${cited}`);
+      return ok(doc.visibility === "private" && !listed && hits === 0 && open === 404 && !cited, `visibility=${doc.visibility}; listed=${listed}; hits=${hits} (other readable results: ${others}); open=${open}; cited=${cited}`);
     },
   },
   {
@@ -344,9 +347,9 @@ const REVOCATION: Check[] = [
     run: async () => {
       const word = `narwhal${RUN}`;
       const d = await as("alice").addDocument({ title: `Temp ${RUN}`, text: `The ${word} code is 7 (fictional).`, visibility: "restricted", users: ["bob"] });
-      const before = (await as("bob").search(`${word} code`)).length;
+      const before = (await as("bob").search(`${word} code`)).filter((c) => c.documentId === d.id).length;
       await as("alice").deleteDocument(d.id);
-      const after = (await as("bob").search(`${word} code`)).length;
+      const after = (await as("bob").search(`${word} code`)).filter((c) => c.documentId === d.id).length;
       const open = await statusOf(as("bob").openDocument(d.id));
       return ok(before > 0 && after === 0 && open === 404, `hits before ${before}, after ${after}, open ${open}`);
     },
@@ -973,6 +976,101 @@ const LAYOUTS: Check[] = [
   },
 ];
 
+// ------------------------------------------------------------------------------------ knowledge evidence (2.5)
+const RP = "review-rag";
+const rc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: RP, getToken: () => token(user) });
+const GUIDE_TEXT = (tag: string) =>
+  [
+    `# Kettle care ${tag}`,
+    "",
+    "## Daily care",
+    "",
+    "Empty the kettle after use and leave the lid open so it dries.",
+    "",
+    "## Descaling",
+    "",
+    "Descale every four weeks in hard-water areas. Use equal parts white vinegar and water, boil once, leave it for one hour, then rinse three times.",
+  ].join("\n");
+const CATALOGUE_TEXT = (tag: string) =>
+  `Catalogue ${tag}\n\nKettle K-200: 1.7 litres, 59,000 won.\fWater filter F-10: about two months, 9,000 won.\fKettle K-300 ${tag}: glass body with temperature presets, price 89,000 won.`;
+let ragDocs: Promise<{ guide: string; catalogue: string; tag: string }> | null = null;
+/** Alice's two fictional documents (private to her), added once per page load. */
+function ragSetup() {
+  ragDocs ??= (async () => {
+    const tag = `rv${RUN}`;
+    const guide = await rc().addDocument({ title: `Kettle care guide ${tag}`, text: GUIDE_TEXT(tag), effectiveAt: "2026-01-01" });
+    const catalogue = await rc().addDocument({ title: `Product catalogue ${tag}`, text: CATALOGUE_TEXT(tag) });
+    return { guide: guide.sourceId, catalogue: catalogue.sourceId, tag };
+  })();
+  return ragDocs;
+}
+async function ragAnswer(c: ChatClient, messages: string[]) {
+  const cid = (await c.createConversation(`Knowledge review ${RUN}`)).id;
+  for (const m of messages) {
+    await c.submit(cid, { message: m });
+    await settled(c, cid);
+  }
+  return (await c.messages(cid)).filter((m) => m.role === "assistant");
+}
+
+const RAG: Check[] = [
+  {
+    id: "rag-location",
+    title: "Sources say where the passage is",
+    expect: "the descaling passage carries section \"Kettle care … › Descaling\" and effective date 2026-01-01; the K-300 passage carries page 3 (pages come from form feeds)",
+    run: async () => {
+      const { guide, catalogue, tag } = await ragSetup();
+      const a = (await rc().search(`How often should I descale the kettle ${tag}?`)).find((c) => c.sourceId === guide && c.location?.section?.endsWith("Descaling"));
+      const b = (await rc().search(`K-300 ${tag} price`)).find((c) => c.sourceId === catalogue && c.location?.page === 3);
+      return ok(!!a && a.effectiveAt === "2026-01-01" && !!b, `descaling: ${a ? `${a.location?.section}; effective ${a.effectiveAt}` : "not found"}; K-300: ${b ? `page ${b.location?.page}` : "not found"}`);
+    },
+  },
+  {
+    id: "rag-cited",
+    title: "The answer's citation numbers match its sources",
+    expect: "the stored answer cites [n] for sources that were given with it; no unknown numbers",
+    run: async () => {
+      const { tag } = await ragSetup();
+      const [answer] = await ragAnswer(rc(), [`How often should I descale the kettle ${tag}?`]);
+      const check = checkCitations(answer.content, answer.citations);
+      return ok(check.cited.length > 0 && check.unknown.length === 0, `cited=${check.cited.join(",")}; unknown=${check.unknown.join(",") || "none"}; sources=${answer.citations?.length ?? 0}`);
+    },
+  },
+  {
+    id: "rag-unknown",
+    title: "A citation number with no source is caught ([badcite], mock fault)",
+    expect: "checkCitations reports exactly one unknown number; the panel shows it as [n?] with a warning (try the suggestion in the chat below)",
+    run: async () => {
+      const { tag } = await ragSetup();
+      const [answer] = await ragAnswer(rc(), [`[badcite] How often should I descale the kettle ${tag}?`]);
+      const check = checkCitations(answer.content, answer.citations);
+      return ok(check.unknown.length === 1, `unknown=${check.unknown.join(",")}; cited=${check.cited.join(",")}`);
+    },
+  },
+  {
+    id: "rag-followup",
+    title: "A follow-up is searched with the question before it",
+    expect: "\"How much does it cost?\" after a question about the K-300 gets the catalogue as a source",
+    run: async () => {
+      const { catalogue, tag } = await ragSetup();
+      const answers = await ragAnswer(rc(), [`Tell me about the K-300 ${tag} kettle.`, "How much does it cost?"]);
+      const second = answers[1]?.citations ?? [];
+      return ok(second.some((c) => c.sourceId === catalogue), `second answer's sources: ${second.map((c) => `${c.title}${c.location?.page ? ` p.${c.location.page}` : ""}`).join("; ") || "none"}`);
+    },
+  },
+  {
+    id: "rag-private",
+    title: "Evidence stays permission-filtered",
+    expect: "Bob searching for Alice's private passages gets none of them",
+    run: async () => {
+      const { guide, catalogue, tag } = await ragSetup();
+      const hits = await rc("bob").search(`descale kettle K-300 ${tag}`);
+      const leaked = hits.filter((c) => c.sourceId === guide || c.sourceId === catalogue);
+      return ok(leaked.length === 0, `Bob's results: ${hits.length}; Alice's among them: ${leaked.length}`);
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -1034,6 +1132,19 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
       </>
     ),
     checks: LAYOUTS,
+  },
+  {
+    id: "rag",
+    title: "10. Knowledge: evidence, locations and citations",
+    intro: (
+      <>
+        Project <code>review-rag</code>, <strong>mock model and mock embedder</strong> (no model is called), Alice's fictional private documents. Sources show their
+        section or page and effective date; citation numbers in an answer are checked against the sources given with it. Quality numbers with real local models come
+        from <code>npm run eval:rag</code> (see docs/RAG.md), not from this page.
+      </>
+    ),
+    checks: RAG,
+    chat: { project: RP, persist: true },
   },
 ];
 
@@ -1295,7 +1406,7 @@ function Review() {
   }, []);
   return (
     <main style={{ maxWidth: 1100, margin: "0 auto", padding: 20, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", color: "#1A1D23" }}>
-      <h1 style={{ marginBottom: 4 }}>2.4 security, queue, data lifecycle and chat UI review</h1>
+      <h1 style={{ marginBottom: 4 }}>2.5 security, queue, data lifecycle, chat UI and knowledge review</h1>
       <p style={{ marginTop: 0 }}>
         <strong>Local development page.</strong> Users are fictional. Sign-in tokens are real JWTs signed by the local development identity provider and verified by the
         real API. Upstream search in section 5 is a <strong>FAKE</strong> service.

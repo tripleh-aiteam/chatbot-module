@@ -9,7 +9,8 @@ import type { Conversation, Message } from "@triple-h/chatbot/protocol";
 import { canRead, type Reader } from "../auth/permissions.js";
 import { terms } from "../embeddings/index.js";
 import { rrf } from "../rag/index.js";
-import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { keywordTerms } from "../rag/query.js";
+import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { MemoryLifecycleStore } from "../lifecycle/memory.js";
 import { MemoryQueueStore } from "../queue/memory.js";
 import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
@@ -213,13 +214,18 @@ export class MemoryConversationStore implements ConversationStore {
 interface MemChunk {
   documentId: string;
   content: string;
+  section?: string;
+  page?: number;
   vector: number[];
   model: string;
   terms: Set<string>;
 }
 
 interface MemDocument extends StoredDocument {
+  /** Passages joined (previews). */
   text: string;
+  /** The text as ingested (reindexing). */
+  body: string;
 }
 
 export class MemoryKnowledgeStore implements KnowledgeStore {
@@ -230,7 +236,7 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
     return `${t.tenantId}|${t.projectId}|${t.namespace}|${sourceId}`;
   }
 
-  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: string[], vectors: number[][], model: string) {
+  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: ChunkPiece[], vectors: number[][], model: string) {
     const existing = [...this.docs.values()].find((d) => this.key(d, d.sourceId) === this.key(target, doc.sourceId));
     const acl = access ?? (existing ? { visibility: existing.visibility, grantUsers: existing.grantUsers, grantGroups: existing.grantGroups } : { visibility: "private" as const, grantUsers: [], grantGroups: [] });
     const id = existing?.id ?? randomUUID();
@@ -246,10 +252,14 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       ...acl,
       chunks: pieces.length,
       updatedAt: new Date().toISOString(),
-      text: pieces.join("\n\n"),
+      effectiveAt: doc.effectiveAt,
+      text: pieces.map((p) => p.content).join("\n\n"),
+      body: doc.text,
     });
     this.chunks = this.chunks.filter((c) => c.documentId !== id);
-    pieces.forEach((content, i) => this.chunks.push({ documentId: id, content, vector: vectors[i], model, terms: new Set(terms(content)) }));
+    pieces.forEach((p, i) =>
+      this.chunks.push({ documentId: id, content: p.content, section: p.section, page: p.page, vector: vectors[i], model, terms: new Set(terms([doc.title, p.section, p.content].filter(Boolean).join(" "))) }),
+    );
     return { documentId: id, chunks: pieces.length, created: !existing };
   }
 
@@ -281,7 +291,7 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       const d = this.docs.get(c.documentId);
       return !!d && c.model === model && canRead(d, reader);
     });
-    const q = terms(query);
+    const q = terms(keywordTerms(query).join(" "));
     const byVector = pool
       .map((c) => ({ c, s: dot(c.vector, vector) }))
       .filter((x) => x.s > 0.05)
@@ -296,7 +306,7 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
       .slice(0, topK)
       .map(({ item, score }) => {
         const d = this.docs.get(item.c.documentId)!;
-        return { documentId: d.id, sourceId: d.sourceId, title: d.title, url: d.url, content: item.c.content, score };
+        return { documentId: d.id, sourceId: d.sourceId, title: d.title, url: d.url, content: item.c.content, score, section: item.c.section, page: item.c.page, effectiveAt: d.effectiveAt };
       });
   }
 
@@ -319,6 +329,19 @@ export class MemoryKnowledgeStore implements KnowledgeStore {
     this.chunks = this.chunks.filter((c) => c.documentId !== id);
     return true;
   }
+
+  async listForReindex(tenantId: string, projectId: string, after: string | null, limit: number) {
+    return [...this.docs.values()]
+      .filter((d) => d.tenantId === tenantId && d.projectId === projectId && (after === null || d.id > after))
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map((d) => ({ ...meta(d), hasBody: true }));
+  }
+
+  async readBody(id: string) {
+    const d = this.docs.get(id);
+    return d ? { title: d.title, text: d.body, url: d.url, effectiveAt: d.effectiveAt } : null;
+  }
 }
 
 export function createMemoryStorage(): Storage {
@@ -338,7 +361,7 @@ function strip(c: MemConversation): Conversation {
 }
 
 function meta(d: MemDocument): StoredDocument {
-  const { text: _t, ...rest } = d;
+  const { text: _t, body: _b, ...rest } = d;
   return { ...rest, grantUsers: [...d.grantUsers], grantGroups: [...d.grantGroups] };
 }
 

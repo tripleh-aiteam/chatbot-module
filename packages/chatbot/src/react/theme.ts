@@ -164,6 +164,8 @@ export const SCOPED_CSS = `
 .thcb-table{border-collapse:collapse;font-size:.95em}
 .thcb-table th,.thcb-table td{border:1px solid var(--thcb-border);padding:4px 8px;vertical-align:top}
 .thcb-table th{background:var(--thcb-surface-alt);font-weight:600}
+.thcb-cite{font-size:.75em;line-height:0;color:var(--thcb-primary);margin:0 1px}
+.thcb-cite-unknown{color:var(--thcb-danger,#B42318);text-decoration:underline dotted}
 .thcb-img-blocked{display:inline-block;border:1px dashed var(--thcb-border);border-radius:6px;padding:2px 6px;font-size:12px;color:var(--thcb-text-muted)}
 .thcb-cursor::after{content:"▍";animation:thcb-blink 1s steps(2) infinite;margin-left:1px}
 @keyframes thcb-blink{50%{opacity:0}}

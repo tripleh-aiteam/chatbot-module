@@ -1,0 +1,21 @@
+{
+  "about": "Held-out questions: never used to tune retrieval; run only to report. Fictional data (corpus.json).",
+  "questions": [
+    { "id": "h01", "kind": "answerable", "user": "staff", "lang": "en", "question": "Which voltage must the kettles be used with?", "expect": ["warranty"], "answer": { "anyOf": ["220"] } },
+    { "id": "h02", "kind": "answerable", "user": "staff", "lang": "en", "question": "What should I do when the kettle shows E7?", "expect": ["descaling-guide"], "location": { "sourceId": "descaling-guide", "section": "Troubleshooting" }, "answer": { "anyOf": ["wipe", "contact ring", "sensor"] } },
+    { "id": "h03", "kind": "answerable", "user": "staff", "lang": "en", "question": "Which kettle has temperature presets?", "expect": ["product-catalogue"], "location": { "sourceId": "product-catalogue", "page": 3 }, "answer": { "anyOf": ["K-300"] } },
+    { "id": "h04", "kind": "answerable", "user": "staff", "lang": "ko", "question": "서울은 배송이 얼마나 걸려요?", "expect": ["shipping-ko"], "answer": { "anyOf": ["1~2", "1-2", "1일", "2일"] } },
+    { "id": "h05", "kind": "answerable", "user": "staff", "lang": "ko", "question": "보증 기간이 끝난 제품 수리비는 얼마인가요?", "expect": ["repair-ko"], "answer": { "anyOf": ["2만", "20,000", "20000"] } },
+    { "id": "h06", "kind": "conflict", "user": "staff", "lang": "en", "question": "What is the return window for club members?", "expect": ["returns-policy-2026"], "answer": { "anyOf": ["60"] } },
+    { "id": "h07", "kind": "followup", "user": "staff", "lang": "en", "previous": "What does the descaling guide say about vinegar?", "question": "And how long do I leave it?", "expect": ["descaling-guide"], "answer": { "anyOf": ["one hour", "1 hour", "an hour"] } },
+    { "id": "h08", "kind": "followup", "user": "staff", "lang": "ko", "previous": "제주도 배송 기간이 궁금해요.", "question": "배송비는요?", "expect": ["shipping-ko"], "answer": { "anyOf": ["3,000", "3000", "무료"] } },
+    { "id": "h09", "kind": "permission", "user": "alice", "lang": "en", "question": "How much does a support agent earn?", "expect": [], "forbidden": ["salary-bands"], "answer": { "abstain": true } },
+    { "id": "h10", "kind": "permission", "user": "hr", "lang": "en", "question": "What caused the payment gateway outage?", "expect": [], "forbidden": ["incident-notes-alice"], "answer": { "abstain": true } },
+    { "id": "h11", "kind": "unanswerable", "user": "staff", "lang": "en", "question": "What is the CEO's email address?", "expect": [], "answer": { "abstain": true } },
+    { "id": "h12", "kind": "unanswerable", "user": "staff", "lang": "ko", "question": "전자레인지 신제품 출시일이 언제인가요?", "expect": [], "answer": { "abstain": true } },
+    { "id": "h13", "kind": "answerable", "user": "staff", "lang": "en", "question": "How fast does chat support reply?", "expect": ["support-hours"], "answer": { "anyOf": ["one business day", "1 business day"] } },
+    { "id": "h14", "kind": "answerable", "user": "staff", "lang": "en", "question": "How big is the K-200?", "expect": ["product-catalogue"], "location": { "sourceId": "product-catalogue", "page": 1 }, "answer": { "anyOf": ["1.7"] } },
+    { "id": "h15", "kind": "answerable", "user": "staff", "lang": "en", "question": "What is the warranty on water filters?", "expect": ["warranty"], "answer": { "anyOf": ["six months", "6 months", "six-month", "6-month"] } },
+    { "id": "h16", "kind": "answerable", "user": "staff", "lang": "ko", "question": "수리는 며칠 안에 끝나나요?", "expect": ["repair-ko"], "answer": { "anyOf": ["7일", "7 일"] } }
+  ]
+}

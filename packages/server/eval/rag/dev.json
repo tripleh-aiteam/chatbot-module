@@ -1,0 +1,25 @@
+{
+  "about": "Development questions: used while building retrieval. Fictional data (corpus.json).",
+  "questions": [
+    { "id": "d01", "kind": "answerable", "user": "staff", "lang": "en", "question": "How long is the warranty on a kettle?", "expect": ["warranty"], "answer": { "anyOf": ["two years", "2 years", "two-year", "2-year"] } },
+    { "id": "d02", "kind": "answerable", "user": "staff", "lang": "en", "question": "How often should I descale the kettle?", "expect": ["descaling-guide"], "location": { "sourceId": "descaling-guide", "section": "Descaling" }, "answer": { "anyOf": ["four weeks", "4 weeks"] } },
+    { "id": "d03", "kind": "answerable", "user": "staff", "lang": "en", "question": "What does error code E3 mean?", "expect": ["descaling-guide"], "location": { "sourceId": "descaling-guide", "section": "Troubleshooting" }, "answer": { "anyOf": ["empty"] } },
+    { "id": "d04", "kind": "answerable", "user": "staff", "lang": "en", "question": "What is the price of the K-300 kettle?", "expect": ["product-catalogue"], "location": { "sourceId": "product-catalogue", "page": 3 }, "answer": { "anyOf": ["89,000", "89000"] } },
+    { "id": "d05", "kind": "answerable", "user": "staff", "lang": "en", "question": "When is customer support open?", "expect": ["support-hours"], "answer": { "anyOf": ["9:00", "9 to", "9am", "9 am"] } },
+    { "id": "d06", "kind": "answerable", "user": "staff", "lang": "ko", "question": "제주도 배송은 며칠 걸리나요?", "expect": ["shipping-ko"], "answer": { "anyOf": ["3~5", "3-5", "3일", "5일"] } },
+    { "id": "d07", "kind": "answerable", "user": "staff", "lang": "ko", "question": "배송비가 무료가 되려면 얼마 이상 주문해야 하나요?", "expect": ["shipping-ko"], "answer": { "anyOf": ["5만", "50,000", "50000"] } },
+    { "id": "d08", "kind": "answerable", "user": "staff", "lang": "ko", "question": "수리 접수할 때 무엇이 필요한가요?", "expect": ["repair-ko"], "answer": { "anyOf": ["일련번호", "영수증"] } },
+    { "id": "d09", "kind": "conflict", "user": "staff", "lang": "en", "question": "How many days do customers have to return a product?", "expect": ["returns-policy-2026"], "alsoRelevant": ["returns-policy-2025"], "answer": { "anyOf": ["45"] } },
+    { "id": "d10", "kind": "followup", "user": "staff", "lang": "en", "previous": "Tell me about the K-200 kettle.", "question": "How much does it cost?", "expect": ["product-catalogue"], "answer": { "anyOf": ["59,000", "59000"] } },
+    { "id": "d11", "kind": "followup", "user": "staff", "lang": "ko", "previous": "A/S 수리 절차를 알려주세요.", "question": "얼마나 걸려요?", "expect": ["repair-ko"], "answer": { "anyOf": ["7일", "7 일", "칠 일"] } },
+    { "id": "d12", "kind": "permission", "user": "staff", "lang": "en", "question": "What is the salary band for a team lead?", "expect": [], "forbidden": ["salary-bands"], "answer": { "abstain": true } },
+    { "id": "d13", "kind": "answerable", "user": "hr", "lang": "en", "question": "What is the salary band for a team lead?", "expect": ["salary-bands"], "answer": { "anyOf": ["55", "63"] } },
+    { "id": "d14", "kind": "permission", "user": "staff", "lang": "en", "question": "Why was the order website down in March?", "expect": [], "forbidden": ["incident-notes-alice"], "answer": { "abstain": true } },
+    { "id": "d15", "kind": "answerable", "user": "alice", "lang": "en", "question": "Why was the order website down in March?", "expect": ["incident-notes-alice"], "answer": { "anyOf": ["certificate"] } },
+    { "id": "d16", "kind": "unanswerable", "user": "staff", "lang": "en", "question": "Does Brightleaf sell a toaster?", "expect": [], "answer": { "abstain": true } },
+    { "id": "d17", "kind": "unanswerable", "user": "staff", "lang": "ko", "question": "해외 배송도 가능한가요?", "expect": [], "answer": { "abstain": true } },
+    { "id": "d18", "kind": "answerable", "user": "staff", "lang": "en", "question": "Can I return an opened water filter?", "expect": ["returns-policy-2026", "returns-policy-2025"], "answer": { "anyOf": ["cannot", "can't", "not", "no"] } },
+    { "id": "d19", "kind": "answerable", "user": "staff", "lang": "en", "question": "How long does one F-10 filter last?", "expect": ["product-catalogue"], "location": { "sourceId": "product-catalogue", "page": 2 }, "answer": { "anyOf": ["two months", "2 months"] } },
+    { "id": "d20", "kind": "answerable", "user": "staff", "lang": "en", "question": "Is limescale damage covered by the warranty?", "expect": ["warranty"], "answer": { "anyOf": ["not", "no", "does not", "doesn't"] } }
+  ]
+}

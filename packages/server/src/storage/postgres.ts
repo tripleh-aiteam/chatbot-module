@@ -5,7 +5,8 @@ import type { Reader } from "../auth/permissions.js";
 import { PostgresLifecycleStore } from "../lifecycle/postgres.js";
 import { PostgresQueueStore } from "../queue/postgres.js";
 import { rrf } from "../rag/index.js";
-import type { AccessUpdate, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
+import { keywordTerms } from "../rag/query.js";
+import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { publicAttachment, publicMessage } from "./memory.js";
 import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage } from "./types.js";
 
@@ -227,34 +228,37 @@ function readableSql(t: number, p: number, s: number, g: number): string {
 }
 
 const DOC_COLS = `d.id, d.tenant_id, d.project_id, d.namespace, d.source_id, d.title, d.url, d.owner_subject, d.visibility,
-  d.grant_users, d.grant_groups, d.updated_at, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id)::int AS chunks`;
+  d.grant_users, d.grant_groups, d.updated_at, to_char(d.effective_at, 'YYYY-MM-DD') AS effective_at,
+  (SELECT count(*) FROM chunks c WHERE c.document_id = d.id)::int AS chunks`;
 
 export class PostgresKnowledgeStore implements KnowledgeStore {
   constructor(private readonly pool: pg.Pool) {}
 
-  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: string[], vectors: number[][], model: string) {
+  async upsertDocument(target: WriteTarget, doc: DocumentInput, access: AccessUpdate | null, pieces: ChunkPiece[], vectors: number[][], model: string) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const acl = access ?? { visibility: "private", grantUsers: [], grantGroups: [] };
       // ON CONFLICT is limited to the caller's own namespace (unique key includes it). The owner never changes.
       const { rows } = await client.query(
-        `INSERT INTO documents (tenant_id, project_id, namespace, source_id, title, url, owner_subject, visibility, grant_users, grant_groups, classification)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'owned')
+        `INSERT INTO documents (tenant_id, project_id, namespace, source_id, title, url, owner_subject, visibility, grant_users, grant_groups, classification, body, effective_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'owned', $12, $13)
          ON CONFLICT (tenant_id, project_id, namespace, source_id) DO UPDATE SET
-           title = EXCLUDED.title, url = EXCLUDED.url, updated_at = now(),
+           title = EXCLUDED.title, url = EXCLUDED.url, updated_at = now(), body = EXCLUDED.body, effective_at = EXCLUDED.effective_at,
            visibility = CASE WHEN $11 THEN EXCLUDED.visibility ELSE documents.visibility END,
            grant_users = CASE WHEN $11 THEN EXCLUDED.grant_users ELSE documents.grant_users END,
            grant_groups = CASE WHEN $11 THEN EXCLUDED.grant_groups ELSE documents.grant_groups END
          RETURNING id, (xmax = 0) AS created`,
-        [target.tenantId, target.projectId, target.namespace, doc.sourceId, doc.title, doc.url ?? null, target.ownerSubject, acl.visibility, acl.grantUsers, acl.grantGroups, access !== null],
+        [target.tenantId, target.projectId, target.namespace, doc.sourceId, doc.title, doc.url ?? null, target.ownerSubject, acl.visibility, acl.grantUsers, acl.grantGroups, access !== null, doc.text, doc.effectiveAt ?? null],
       );
       const documentId: string = rows[0].id;
       await client.query("DELETE FROM chunks WHERE document_id = $1", [documentId]);
       for (let i = 0; i < pieces.length; i++) {
+        const piece = pieces[i];
         await client.query(
-          "INSERT INTO chunks (document_id, tenant_id, project_id, ordinal, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5, $6::vector, $7)",
-          [documentId, target.tenantId, target.projectId, i, pieces[i], toVector(vectors[i]), model],
+          `INSERT INTO chunks (document_id, tenant_id, project_id, ordinal, content, embedding, embedding_model, section, page, heading)
+           VALUES ($1, $2, $3, $4, $5, $6::vector, $7, $8, $9, $10)`,
+          [documentId, target.tenantId, target.projectId, i, piece.content, toVector(vectors[i]), model, piece.section ?? null, piece.page ?? null, [doc.title, piece.section].filter(Boolean).join(" ")],
         );
       }
       await client.query("COMMIT");
@@ -295,7 +299,7 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
   }
 
   async search(reader: Reader, query: string, vector: number[], model: string, topK: number): Promise<StoredChunk[]> {
-    const cols = "c.id, c.document_id, c.content, d.source_id, d.title, d.url";
+    const cols = "c.id, c.document_id, c.content, c.section, c.page, to_char(d.effective_at, 'YYYY-MM-DD') AS effective_at, d.source_id, d.title, d.url";
     const scope = [reader.tenantId, reader.projectId, reader.subject, reader.groups];
     // Every candidate list applies the same permission filter in WHERE, before its LIMIT.
     const byVector = await this.pool.query(
@@ -313,7 +317,7 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
       [...scope, query],
     );
     // a keyword-only query (to_tsquery of OR'd words) catches partial matches plainto_tsquery (AND) misses
-    const words = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 1))].slice(0, 12);
+    const words = keywordTerms(query);
     const byAnyWord = words.length
       ? await this.pool.query(
           `SELECT ${cols}, ts_rank(c.tsv, q) AS score
@@ -326,7 +330,17 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
     const vectorRows = byVector.rows.filter((r) => Number(r.score) > 0.05);
     return rrf([vectorRows, byWords.rows, byAnyWord.rows], (r) => String(r.id))
       .slice(0, topK)
-      .map(({ item, score }) => ({ documentId: item.document_id, sourceId: item.source_id, title: item.title, url: item.url ?? undefined, content: item.content, score }));
+      .map(({ item, score }) => ({
+        documentId: item.document_id,
+        sourceId: item.source_id,
+        title: item.title,
+        url: item.url ?? undefined,
+        content: item.content,
+        score,
+        section: item.section ?? undefined,
+        page: item.page ?? undefined,
+        effectiveAt: item.effective_at ?? undefined,
+      }));
   }
 
   async readableDocumentIds(reader: Reader, ids: string[]): Promise<Set<string>> {
@@ -353,6 +367,24 @@ export class PostgresKnowledgeStore implements KnowledgeStore {
     if (!UUID.test(id)) return false;
     const res = await this.pool.query("DELETE FROM documents WHERE id = $1 AND tenant_id = $2 AND project_id = $3", [id, tenantId, projectId]);
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async listForReindex(tenantId: string, projectId: string, after: string | null, limit: number) {
+    const { rows } = await this.pool.query(
+      `SELECT ${DOC_COLS}, d.body IS NOT NULL AS has_body FROM documents d
+       WHERE d.tenant_id = $1 AND d.project_id = $2 AND ($3::uuid IS NULL OR d.id > $3::uuid)
+       ORDER BY d.id LIMIT $4`,
+      [tenantId, projectId, after, limit],
+    );
+    return rows.map((r) => ({ ...toDocument(r), hasBody: !!r.has_body }));
+  }
+
+  async readBody(id: string) {
+    if (!UUID.test(id)) return null;
+    const { rows } = await this.pool.query("SELECT title, url, body, to_char(effective_at, 'YYYY-MM-DD') AS effective_at FROM documents WHERE id = $1", [id]);
+    const r = rows[0];
+    if (!r || r.body === null) return null;
+    return { title: r.title, text: r.body, url: r.url ?? undefined, effectiveAt: r.effective_at ?? undefined };
   }
 }
 
@@ -434,6 +466,7 @@ function toDocument(r: any): StoredDocument {
     grantGroups: r.grant_groups ?? [],
     chunks: r.chunks ?? 0,
     updatedAt: new Date(r.updated_at).toISOString(),
+    effectiveAt: r.effective_at ?? undefined,
   };
 }
 

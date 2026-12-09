@@ -265,6 +265,62 @@
       "queue": {
         "maxPending": 10
       }
+    },
+    {
+      "id": "review-rag",
+      "name": "Review: knowledge evidence and citations",
+      "description": "Fictional users and documents. Mock model and mock (feature-hashing) embedder: no model is called. Development-only [badcite] makes the mock answer cite a number that was not given.",
+      "greeting": {
+        "en": "Knowledge review. Run the checks above first (they add Alice's fictional documents), then ask about kettle care or the K-300. Sources show their page or section; a citation number with no source is flagged.",
+        "ko": "지식 검토. 먼저 위의 검사를 실행하세요(Alice의 가상 문서가 추가됩니다). 그런 다음 주전자 관리나 K-300에 대해 질문해 보세요. 출처에는 쪽이나 절이 표시되고, 출처가 없는 인용 번호는 표시됩니다."
+      },
+      "suggestions": [
+        "How often should I descale the kettle?",
+        "[badcite] How often should I descale the kettle?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 3
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      },
+      "context": {
+        "window": 8192,
+        "answerTokens": 1024,
+        "evidenceTokens": 1500
+      }
     }
   ]
 }

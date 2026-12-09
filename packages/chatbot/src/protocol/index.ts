@@ -206,6 +206,15 @@ export interface Citation {
   documentId?: string;
   /** False when the caller can no longer open this source; its snippet is then removed. */
   available?: boolean;
+  /** Where in the source the passage is (2.5): page (1-based) and/or section heading. */
+  location?: CitationLocation;
+  /** The date from which the source's content applies, when the source states one (2.5, YYYY-MM-DD). */
+  effectiveAt?: string;
+}
+
+export interface CitationLocation {
+  page?: number;
+  section?: string;
 }
 
 export interface AttachmentRef {
@@ -536,6 +545,8 @@ export class SSEParser {
     this.dataLines = [];
   }
 }
+
+export { checkCitations, citationMarkers, type CitationCheck } from "./citations.js";
 
 /** Serialize one event in the format SSEParser reads. Used by the reference server. */
 export function formatSSE(event: StreamEvent): string {

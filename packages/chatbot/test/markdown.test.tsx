@@ -104,3 +104,25 @@ describe("safe Markdown", () => {
     expect(() => html("[".repeat(5_000) + "](x)")).not.toThrow();
   });
 });
+
+describe("citation markers (2.5)", () => {
+  it("parses [n] and [n, m] as citations, but not links, word-attached brackets or code", () => {
+    expect(parseInline("See [1] and [2, 3].")).toEqual([
+      { t: "text", v: "See " },
+      { t: "cite", n: [1] },
+      { t: "text", v: " and " },
+      { t: "cite", n: [2, 3] },
+      { t: "text", v: "." },
+    ]);
+    expect(parseInline("arr[1] and `x[2]` and [3](https://example.com)").some((n) => n.t === "cite")).toBe(false);
+  });
+
+  it("renders known and unknown numbers differently, and plain text without a source list", () => {
+    const out = renderToStaticMarkup(<Markdown text="Fact [1], guess [2]." citations={[{ index: 1, title: "Guide" }]} />);
+    expect(out).toContain('<sup class="thcb-cite" data-testid="chatbot-cite" data-index="1" data-known="true" title="Guide">[1]</sup>');
+    expect(out).toContain('data-index="2" data-known="false" title="No source with this number was given">[2?]</sup>');
+    const plain = html("Fact [1].");
+    expect(plain).not.toContain("<sup");
+    expect(plain).toContain("Fact [1].");
+  });
+});

@@ -134,7 +134,8 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | Stage | Status | Version | Commit |
 |---|---|---|---|
 | A: chat UI | done | 2.4.0 | see `git log --oneline` on this branch ("Stage A") |
-| B: RAG evidence and evaluation | next | — | — |
+| B: RAG evidence and evaluation | done | 2.5.0 | see `git log --oneline` ("Stage B") |
+| C: files | next | — | — |
 
 ### Stage A results (9 Dec 2026)
 
@@ -163,3 +164,36 @@ Notes for whoever resumes:
   - The e2e failures came from the local dev stack (`npm run dev`), which was running on the same database. Its
     queue worker claimed the test's items. **Stop `npm run dev` before running `npm run verify`.**
 - The baseline (2.3.0) totals were not kept in this file; they are in docs/WORK_SUMMARY.md §9.
+
+### Stage B results (9 Dec 2026)
+
+What was built (details in [RAG.md](RAG.md); checklist rows 101–110):
+- Full passages for the model, with section, page and effective date; short previews for people.
+- A model-aware context budget.
+- A citation check in the protocol, the panel and the server log.
+- Follow-up retrieval.
+- Explicit "nothing found" and "sources disagree" instructions.
+- Stop words ignored in keyword search.
+- `chatbot-server reindex`.
+- An evaluation set: 20 dev and 16 held-out questions, en/ko, with a runner (`npm run eval:rag`) and a regression test.
+- The review section `#rag`.
+
+Evaluation (top-1 retrieval, no permission leaks in any run):
+
+| Embedder | dev hit@1 | held-out hit@1 | Kind |
+|---|---|---|---|
+| mock | 15/16 | 11/12 | [mock/adapter] |
+| bge-m3 (Ollama) | 15/16 | 12/12 | [real local model] |
+| snowflake-arctic-embed2 (Ollama) | 15/16 | — | [real local model] |
+
+Answers [real local model] (`qwen3.5` with bge-m3, top-k 3, `num_ctx` 4096): expected fact 15/16 dev and 9/12
+held-out; "could not find" 3/4 and 4/4; no answer cited a number it was not given. Every miss happened after the right
+passage was retrieved. Details are in RAG.md §7.
+
+Findings worth knowing when resuming:
+- Ollama's bge-m3 returns HTTP 500 ("NaN") for one fictional passage, every time. The module fails that ingest
+  closed. The evaluation reports the document as not ingested.
+- Ollama loads models with `num_ctx` 4,096 by default, below this module's default window of 8,192. RAG.md §1 says
+  how to align them.
+- The held-out set had been run once before the stop-word change; the change came from a dev-set miss (recorded in
+  RAG.md §6).

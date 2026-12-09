@@ -1,10 +1,45 @@
 # Migration guide
 
+- [2.4 -> 2.5: knowledge evidence, budget and citations](#24---25-knowledge-evidence-budget-and-citations)
 - [2.3 -> 2.4: Markdown, branches, conversation list, layouts](#23---24-markdown-branches-conversation-list-layouts)
 - [2.2 -> 2.3: conversation export, deletion and retention](#22---23-conversation-export-deletion-and-retention)
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.4 -> 2.5: knowledge evidence, budget and citations
+
+Semantics: [docs/RAG.md](docs/RAG.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration `007_rag_evidence.sql`:
+   - adds `documents.body` and `documents.effective_at`, and `chunks.section`, `chunks.page` and `chunks.heading`;
+   - rebuilds the generated keyword column `chunks.tsv` and its index (the expression now includes the heading).
+   - Existing passages keep their text; their new columns stay empty.
+3. **Start the API.**
+4. **Optional, recommended:** ingest your documents again so that passages get sections, pages and stored text.
+   - Documents ingested before 2.5 have no stored text, so `chatbot-server reindex` lists them as `needs_ingest`.
+   - After one new ingest, `reindex` can rebuild them whenever the embedding model changes.
+5. **Update the clients** to `@triple-h/chatbot` 2.5.0 to see citation marks and source locations. Older clients ignore
+   the new fields.
+
+### Behaviour changes callers can see
+
+- **The model gets more context than before:**
+  - Passages are no longer cut to the 400-character preview.
+  - Each model call is fitted to `context.window` (default 8,192 tokens). A model with a smaller window needs
+    `context.window` set.
+  - With long conversations, older turns are now left out instead of being sent and cut off by the model service.
+- **Citations are limited to what fitted.** When a passage does not fit the budget, it is neither sent nor shown, so
+  an answer can show fewer sources than `topK`.
+- **Follow-ups search differently.** A short or referring follow-up is searched with the previous question. Set
+  `retrieval.followUpQuery: false` to keep 2.4 behaviour.
+- **Keyword search** ignores common English function words.
+- **New errors and options:**
+  - Error code `input_too_large` on the answer when a message cannot fit the window at all.
+  - `rag.kind: "http"` services may return `text`, `page`, `section` and `effectiveAt`; map them with `rag.map`.
 
 ## 2.3 -> 2.4: Markdown, branches, conversation list, layouts
 

@@ -18,8 +18,9 @@ export class MockProvider implements ChatProvider {
   ) {}
 
   async *stream(input: ProviderInput, signal: AbortSignal): AsyncIterable<ProviderChunk> {
-    const reply = mockReply(input);
     const q = input.query;
+    // [badcite]: the answer cites a source number that was not given, so the citation check can be seen (2.5)
+    const reply = mockReply(input) + (this.faults && q.includes("[badcite]") ? `\nThis sentence cites a source that was not given [${input.citations.length + 7}].` : "");
     const slow = this.faults && q.includes("[slow]");
     // [hold]: after the first piece, wait 25 s (longer than the review page's 20-second token) so auth expiry can be seen
     const hold = this.faults && q.includes("[hold]");

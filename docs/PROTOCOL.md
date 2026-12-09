@@ -51,7 +51,12 @@ Every path is relative to the backend's base URL.
 `DocumentInfo` fields: `id`, `sourceId`, `title`, `url?`, `visibility` (`private`, `restricted`, `project` or
 `unclassified`), `owned`, `canManage`, `grants?` (owner or manager only), `chunks?`, `updatedAt?` and `preview?`.
 
-`Citation` gains `documentId?` (built-in documents) and `available?`. In `GET …/messages`, `available: false`
+`Citation` gains `documentId?` (built-in documents) and `available?`; 2.5 adds `location?: { page?, section? }` and
+`effectiveAt?` (YYYY-MM-DD). `checkCitations(text, citations)` in the protocol package lists the `[n]` markers of an
+answer as `cited`, `unknown` (no such source) and `unused` ([RAG.md §4](RAG.md#4-citation-check)).
+
+`POST …/documents` accepts `effectiveAt` (2.5, optional, YYYY-MM-DD, else `400 invalid_effective_at`). An answer whose
+message cannot fit the model's context window fails with the error code `input_too_large`. In `GET …/messages`, `available: false`
 with an empty snippet means the caller can no longer read that source. The stored answer text is kept.
 
 `ChatRequest` fields:

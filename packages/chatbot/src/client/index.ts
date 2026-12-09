@@ -449,7 +449,7 @@ export class ChatClient {
   }
 
   /** Add or replace one of YOUR documents. New documents are private unless you ask (and may) share them. */
-  addDocument(doc: { sourceId?: string; title: string; text: string; url?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] }): Promise<DocumentInfo> {
+  addDocument(doc: { sourceId?: string; title: string; text: string; url?: string; effectiveAt?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] }): Promise<DocumentInfo> {
     return this.json(this.projectPath("/documents"), { method: "POST", body: JSON.stringify(doc) });
   }
 
