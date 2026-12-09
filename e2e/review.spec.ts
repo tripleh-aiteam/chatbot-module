@@ -3,7 +3,7 @@ import { TINY_PNG, makePdf } from "../packages/server/test/fixtures/files";
 
 // The local review sections run against the REAL API with fictional users signed by the dev IdP.
 // Needs development keys (`npm run auth:dev-setup`); the Playwright web server runs it with --if-missing.
-const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts", "rag", "files", "providers"];
+const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts", "rag", "files", "providers", "actions"];
 
 for (const id of SECTIONS) {
   test(`review page: every ${id} check passes against the real API`, async ({ page }) => {
@@ -215,6 +215,43 @@ test("providers UI: an answer from a fallback model says so (main model down on 
   // the section's checks cover both cases); either way the answer must say a backup model gave it
   await expect(answer.getByTestId("chatbot-answered-by-backup")).toContainText("backup model");
   await expect(answer).toContainText(/FAKE cloud answer|Deterministic mock provider/);
+});
+
+test("actions UI: a server tool asks first with the exact values, Cancel runs nothing, confirming runs it once", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/review.html#actions");
+  const section = page.getByTestId("review-actions");
+  await section.locator("summary").first().click();
+  const panel = section.getByTestId("chatbot-panel");
+  const input = panel.getByTestId("chatbot-input");
+  const title = `Printer jam e2e ${Date.now()}`;
+  await input.fill(`use tool create_ticket {"title":"${title}","priority":"high"}`);
+  await input.press("Enter");
+  const answer = panel.getByTestId("chatbot-turn-assistant").last();
+  await expect(answer).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  const button = answer.getByTestId("chatbot-action");
+  await expect(button).toHaveAttribute("data-run", "server");
+  await button.click();
+  const dialog = panel.getByTestId("chatbot-action-confirm");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("chatbot-action-params")).toContainText(title);
+  await expect(dialog.getByTestId("chatbot-action-params")).toContainText("high");
+  await dialog.getByTestId("chatbot-action-cancel").click();
+  await expect(dialog).toBeHidden();
+  await expect(answer.getByTestId("chatbot-action-result")).toHaveCount(0); // Cancel ran nothing
+  await button.click();
+  await panel.getByTestId("chatbot-action-confirm-run").click();
+  const result = answer.getByTestId("chatbot-action-result");
+  await expect(result).toContainText(`FAKE ticket`, { timeout: 10_000 });
+  await expect(result).toContainText(title);
+  await expect(result).toHaveAttribute("data-kind", "ok");
+  // a page the user may not open is never offered
+  await input.fill("go to page admin");
+  await input.press("Enter");
+  const refused = panel.getByTestId("chatbot-turn-assistant").last();
+  await expect(refused).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(panel.getByTestId("chatbot-turn-assistant")).toHaveCount(2);
+  await expect(refused.getByTestId("chatbot-action")).toHaveCount(0);
 });
 
 test("layouts: the widget opens full screen on a phone-sized viewport", async ({ page }) => {

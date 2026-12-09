@@ -13,7 +13,7 @@ import { keywordTerms } from "../rag/query.js";
 import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { MemoryLifecycleStore } from "../lifecycle/memory.js";
 import { MemoryQueueStore } from "../queue/memory.js";
-import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
+import type { ActionRun, BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
 
 export type MemConversation = Conversation & { tenantId: string; userId: string; clientRequestId?: string };
 
@@ -23,6 +23,27 @@ export class MemoryConversationStore implements ConversationStore {
   private messages = new Map<string, StoredMessage[]>();
   private attachments = new Map<string, StoredAttachment>();
   private attachmentCreated = new Map<string, number>();
+  /** Server-tool runs (2.8), keyed "<messageId>:<index>"; removed with their conversation (purgeSync). */
+  private actionRuns = new Map<string, ActionRun>();
+
+  async claimActionRun(messageId: string, index: number, ranBy: string): Promise<{ claimed: boolean; run: ActionRun }> {
+    const key = `${messageId}:${index}`;
+    const existing = this.actionRuns.get(key);
+    if (existing) return { claimed: false, run: { ...existing } };
+    const run: ActionRun = { messageId, index, status: "running", ranBy, createdAt: new Date().toISOString() };
+    this.actionRuns.set(key, run);
+    return { claimed: true, run: { ...run } };
+  }
+
+  async finishActionRun(messageId: string, index: number, outcome: { status: "done" | "failed"; message?: string; error?: { code: string; message: string } }): Promise<void> {
+    const run = this.actionRuns.get(`${messageId}:${index}`);
+    if (run) Object.assign(run, outcome, { finishedAt: new Date().toISOString() });
+  }
+
+  async getActionRun(messageId: string, index: number): Promise<ActionRun | null> {
+    const run = this.actionRuns.get(`${messageId}:${index}`);
+    return run ? { ...run } : null;
+  }
 
   async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
     if (clientRequestId) {
@@ -181,6 +202,9 @@ export class MemoryConversationStore implements ConversationStore {
   }
 
   purgeSync(conversationId: string): void {
+    for (const m of this.messages.get(conversationId) ?? []) {
+      for (const key of [...this.actionRuns.keys()]) if (key.startsWith(`${m.id}:`)) this.actionRuns.delete(key);
+    }
     this.conversations.delete(conversationId);
     this.messages.delete(conversationId);
   }

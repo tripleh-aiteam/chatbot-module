@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { resolveSecret } from "./config.js";
 import { validateOcr, type OcrConfig } from "./attachments/ocr.js";
+import { resolveAppUrls, validateApp, type AppConfig } from "./app-registry.js";
 import type { PersistenceInfo, ProjectInfo } from "@triple-h/chatbot/protocol";
 
 /**
@@ -187,6 +188,8 @@ export interface ProjectConfig {
   providerPolicy?: { localOnly?: boolean; retries?: number; remoteFallbackWithContext?: boolean; cooldown?: { failures?: number; ms?: number } };
   /** Daily token budgets (2.7), counted from provider usage or estimated; UTC days. Past a budget: 429 budget_exceeded. */
   budget?: { dailyTokensPerUser?: number; dailyTokensPerProject?: number };
+  /** The host application's pages and tools (2.8; see docs/ACTIONS.md). Omit: actions behave as before 2.8. */
+  app?: AppConfig;
   rag: RagConfig;
   /**
    * File uploads. `allowedTypes` defaults to text, PDF, DOCX, XLSX, PPTX and PNG/JPEG/WebP. `maxChars` (default 20000,
@@ -306,6 +309,7 @@ function resolveUrlRefs(p: ProjectConfig): ProjectConfig {
     c && typeof c === "object" && "baseUrl" in c && typeof c.baseUrl === "string" ? ({ ...c, baseUrl: fix(c.baseUrl, `${field}.baseUrl`) } as ProviderConfig) : c;
   if (p.provider) out.provider = base(out.provider, "provider");
   if (Array.isArray(p.fallbacks)) out.fallbacks = p.fallbacks.map((f, i) => base(f, `fallbacks[${i}]`));
+  if (p.app && typeof p.app === "object") out.app = resolveAppUrls(p.app, (v, field) => fix(v, field));
   if (p.attachments?.ocr && typeof p.attachments.ocr === "object") {
     out.attachments = { ...p.attachments, ocr: { ...p.attachments.ocr, url: fix(p.attachments.ocr.url, "attachments.ocr.url")! } };
   }
@@ -518,6 +522,10 @@ function validateAuth(p: ProjectConfig, where: string): void {
       throw new Error(`${where}: rag.headers must not set authorization when the signed assertion is used`);
     }
     if (p.rag.accessCheckUrl && p.rag.identity?.mode !== "signed-assertion") throw new Error(`${where}: rag.accessCheckUrl needs the signed-assertion identity`);
+  }
+  if (p.app !== undefined) {
+    validateApp(p.app, where);
+    for (const t of p.app.tools ?? []) if (t.run === "server") checkIdentity(t.server!.identity, `app.tools "${t.name}".server`);
   }
 }
 

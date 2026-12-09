@@ -34,7 +34,7 @@ function signingKey(ref: string): KeyObject {
   return k;
 }
 
-export async function signAssertion(cfg: Signed, principal: Principal, purpose: "search" | "access-check" | "chat"): Promise<string> {
+export async function signAssertion(cfg: Signed, principal: Principal, purpose: "search" | "access-check" | "chat" | "tool"): Promise<string> {
   const ttl = cfg.ttlSeconds ?? 60;
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
@@ -56,7 +56,7 @@ export async function signAssertion(cfg: Signed, principal: Principal, purpose: 
 }
 
 /** Headers for one upstream call: static configured headers + the assertion (only for signed-assertion mode). */
-export async function upstreamIdentityHeaders(identity: UpstreamIdentityConfig | undefined, principal: Principal | undefined, purpose: "search" | "access-check" | "chat"): Promise<Record<string, string>> {
+export async function upstreamIdentityHeaders(identity: UpstreamIdentityConfig | undefined, principal: Principal | undefined, purpose: "search" | "access-check" | "chat" | "tool"): Promise<Record<string, string>> {
   if (!identity || identity.mode === "none") return {};
   if (!principal) throw new Error("no verified principal for the upstream assertion");
   return { authorization: `Bearer ${await signAssertion(identity, principal, purpose)}` };

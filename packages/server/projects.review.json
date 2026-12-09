@@ -500,6 +500,163 @@
       "budget": {
         "dailyTokensPerUser": 1000
       }
+    },
+    {
+      "id": "review-actions",
+      "name": "Review: application actions (Brightleaf Desk, fictional)",
+      "description": "Fictional application. The chatbot can offer its pages and tools; every action is re-checked when clicked, server tools ask for confirmation with the exact values, and run on the FAKE application endpoint at most once.",
+      "greeting": {
+        "en": "Actions review. Try: \"go to page reports\", or \"use tool create_ticket {\\\"title\\\":\\\"Printer jam\\\",\\\"priority\\\":\\\"high\\\"}\".",
+        "ko": "작업 검토. \"go to page reports\" 또는 \"use tool create_ticket\" 을 입력해 보세요."
+      },
+      "suggestions": [
+        "go to page reports",
+        "use tool create_ticket {\"title\":\"Printer jam\",\"priority\":\"high\"}",
+        "use tool close_ticket {\"id\":\"T-1\"}"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 10
+      },
+      "rag": {
+        "kind": "none"
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "app": {
+        "menu": [
+          {
+            "id": "reports",
+            "label": {
+              "en": "Reports",
+              "ko": "보고서"
+            },
+            "path": "/reports",
+            "description": "Monthly reports."
+          },
+          {
+            "id": "tickets",
+            "label": {
+              "en": "Tickets",
+              "ko": "티켓"
+            },
+            "path": "/tickets",
+            "description": "Open support tickets."
+          },
+          {
+            "id": "admin",
+            "label": {
+              "en": "Administration",
+              "ko": "관리"
+            },
+            "path": "/admin",
+            "description": "Settings for administrators.",
+            "roles": [
+              "admin"
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "name": "create_ticket",
+            "label": {
+              "en": "Create a ticket",
+              "ko": "티켓 만들기"
+            },
+            "description": "Create a support ticket in the fictional desk.",
+            "params": {
+              "title": {
+                "type": "string",
+                "required": true,
+                "maxLength": 120
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "normal",
+                  "high"
+                ]
+              }
+            },
+            "run": "server",
+            "server": {
+              "url": "env:CHATBOT_REVIEW_UPSTREAM_TOOLS_URL",
+              "identity": {
+                "mode": "signed-assertion",
+                "audience": "review-upstream",
+                "alg": "ES256",
+                "signingKey": "file:.data/dev-auth/assertion.private.pem",
+                "ttlSeconds": 60
+              },
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "name": "close_ticket",
+            "label": {
+              "en": "Close a ticket",
+              "ko": "티켓 닫기"
+            },
+            "description": "Close a ticket. The fictional application itself allows this only for administrators.",
+            "params": {
+              "id": {
+                "type": "string",
+                "required": true,
+                "maxLength": 20
+              }
+            },
+            "run": "server",
+            "server": {
+              "url": "env:CHATBOT_REVIEW_UPSTREAM_TOOLS_URL",
+              "identity": {
+                "mode": "signed-assertion",
+                "audience": "review-upstream",
+                "alg": "ES256",
+                "signingKey": "file:.data/dev-auth/assertion.private.pem",
+                "ttlSeconds": 60
+              },
+              "timeoutMs": 5000
+            }
+          },
+          {
+            "name": "export_report",
+            "label": {
+              "en": "Export the report",
+              "ko": "보고서 내보내기"
+            },
+            "description": "Export the current report (handled by the page).",
+            "run": "client",
+            "roles": [
+              "admin"
+            ],
+            "confirm": true
+          }
+        ]
+      }
     }
   ]
 }

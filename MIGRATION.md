@@ -1,5 +1,6 @@
 # Migration guide
 
+- [2.7 -> 2.8: application pages and actions](#27---28-application-pages-and-actions)
 - [2.6 -> 2.7: providers, fallback and budgets](#26---27-providers-fallback-and-budgets)
 - [2.5 -> 2.6: reading files](#25---26-reading-files)
 - [2.4 -> 2.5: knowledge evidence, budget and citations](#24---25-knowledge-evidence-budget-and-citations)
@@ -8,6 +9,38 @@
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.7 -> 2.8: application pages and actions
+
+Semantics: [docs/ACTIONS.md](docs/ACTIONS.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package. It adds no dependency.
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `010_action_runs.sql` adds the table `action_runs`.
+   Its rows are deleted with their message.
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.8.0, to get the re-check, the confirmation dialog and server
+   tools.
+
+### Behaviour changes callers can see
+
+- **Nothing changes for a project without an `app` block.**
+- **With `app`:**
+  - the model is given tools;
+  - offered buttons are limited to the user's pages and tools;
+  - `navigate` to an outside address is refused.
+- **A 2.7 panel against a 2.8 server:**
+  - page buttons work as before;
+  - a server tool's button goes to the host's `onAction`, where it does nothing unless the host handles it. Update
+    the panel.
+- **New routes:** `GET …/app`, `POST …/actions/:index/check` and `POST …/actions/:index/run`.
+- **New error codes:**
+  - `action_not_allowed`, `action_not_found`, `invalid_action`, `not_a_server_tool` and
+    `confirmation_required`;
+  - run results: `tool_refused`, `tool_failed_<status>`, `tool_outcome_unknown`, `tool_unreachable` and
+    `tool_started`.
 
 ## 2.6 -> 2.7: providers, fallback and budgets
 

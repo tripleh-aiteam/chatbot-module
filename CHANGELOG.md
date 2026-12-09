@@ -24,6 +24,58 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.8.0] — 2026-12-09
+
+### Application pages and actions: menu registry, tools, re-checks, confirmation with exact values
+
+Details: [docs/ACTIONS.md](docs/ACTIONS.md).
+
+#### Server
+- **`app` block in a project:** `menu` (pages with internal paths, optional roles) and `tools` (typed parameters,
+  optional roles, `run: client | server`, `confirm`).
+  - Checked when the project loads: duplicate ids, outside paths and server tools without a signed identity are
+    refused.
+- **The model may only ask.**
+  - It is given `open_page` (only the pages this user may open) and the tools this user may use. Adapters:
+    `openai-compatible`, `ollama` and `mock`.
+  - Every request goes through the same sanitize-then-authorize step. A refused request offers no button.
+  - Unknown or invalid parameters are refused.
+- **A short application block in the system prompt:** the visible pages and tools, and the page the user is on.
+- **Routes:**
+  - `GET …/app`: what this user may use.
+  - `POST …/messages/:mid/actions/:index/check`: re-checks with the user's roles **now**.
+  - `POST …/actions/:index/run`: server tools only. It needs `{ "confirmed": true }` for tools that ask first.
+- **Server tools run at most once.**
+  - The run is claimed in `action_runs` first. A second request returns the first outcome (`alreadyRun`).
+  - The call carries `Idempotency-Key` and a signed assertion with purpose `tool`.
+  - A timeout is reported as `tool_outcome_unknown` and never re-run.
+  - The application's own 401/403 is reported as `tool_refused`.
+- Migration `010_action_runs.sql`.
+- Projects without `app` behave as before. A project with `app` refuses `navigate` to outside addresses.
+
+#### Client and React
+- `ChatClient.appInfo()`, `checkAction()` and `runAction()`. In the protocol: `AppInfo`, `ActionCheck`,
+  `ActionRunResult`, and `ui_command.run` / `confirm`.
+- **The panel:**
+  - checks every click with the server;
+  - asks first with a dialog that lists every value exactly;
+  - shows the result under the button (en/ko);
+  - disables only the button being run.
+  - Against an older server, page buttons still work.
+
+#### Fixes
+- Review page: the queue's manual steps were also shown under the knowledge, files and models chats. They are now
+  shown only under the queue.
+
+#### Review
+- Local review section `#actions`:
+  - project `review-actions` (a fictional "Brightleaf Desk");
+  - the FAKE application endpoint `/tools` on the fake upstream, which verifies the assertion, keeps its own
+    admin rule and answers each Idempotency-Key once.
+- An e2e "actions UI" test.
+- A live test with a real local model (`LIVE_TOOL_MODEL`, default `qwen3.5`). It is optional and not part of
+  `verify`.
+
 ## [2.7.0] — 2026-12-09
 
 ### Models: fallback chain, native Anthropic and Gemini adapters, deadlines, budgets

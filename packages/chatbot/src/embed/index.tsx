@@ -121,7 +121,7 @@ declare global {
 }
 
 if (typeof window !== "undefined") {
-  window.TripleHChatbot = { mount, version: "2.7.0" };
+  window.TripleHChatbot = { mount, version: "2.8.0" };
   const script = document.currentScript as HTMLScriptElement | null;
   const baseUrl = script?.dataset.baseUrl;
   const projectId = script?.dataset.projectId;

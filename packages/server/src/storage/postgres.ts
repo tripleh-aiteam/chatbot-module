@@ -8,7 +8,7 @@ import { rrf } from "../rag/index.js";
 import { keywordTerms } from "../rag/query.js";
 import type { AccessUpdate, ChunkPiece, DocumentInput, KnowledgeStore, StoredChunk, StoredDocument, WriteTarget } from "../rag/types.js";
 import { publicAttachment, publicMessage } from "./memory.js";
-import type { BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
+import type { ActionRun, BranchInput, BranchResult, ConversationStore, NewMessage, Owner, Provenance, Storage, StoredAttachment, StoredMessage, UsageEntry, UsageStore, UsageTotals } from "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MSG_COLS = "id, conversation_id, role, content, citations, attachment_ids, status, created_at, provenance, source_refs, actions, answered_by";
@@ -17,6 +17,33 @@ export class PostgresConversationStore implements ConversationStore {
   readonly persistence = { mode: "postgres", durable: true } as const;
 
   constructor(private readonly pool: pg.Pool) {}
+
+  async claimActionRun(messageId: string, index: number, ranBy: string): Promise<{ claimed: boolean; run: ActionRun }> {
+    if (!UUID.test(messageId)) throw new Error("invalid message id");
+    // ON CONFLICT DO NOTHING: of two simultaneous clicks exactly one inserts; the other reads the winner's row
+    const ins = await this.pool.query(
+      `INSERT INTO action_runs (message_id, action_index, status, ran_by) VALUES ($1, $2, 'running', $3)
+       ON CONFLICT (message_id, action_index) DO NOTHING RETURNING *`,
+      [messageId, index, ranBy],
+    );
+    if (ins.rows[0]) return { claimed: true, run: actionRun(ins.rows[0]) };
+    const run = await this.getActionRun(messageId, index);
+    if (!run) throw new Error("action run vanished");
+    return { claimed: false, run };
+  }
+
+  async finishActionRun(messageId: string, index: number, outcome: { status: "done" | "failed"; message?: string; error?: { code: string; message: string } }): Promise<void> {
+    await this.pool.query(
+      `UPDATE action_runs SET status = $3, result_message = $4, error = $5, finished_at = now() WHERE message_id = $1 AND action_index = $2`,
+      [messageId, index, outcome.status, outcome.message ?? null, outcome.error ? JSON.stringify(outcome.error) : null],
+    );
+  }
+
+  async getActionRun(messageId: string, index: number): Promise<ActionRun | null> {
+    if (!UUID.test(messageId)) return null;
+    const r = await this.pool.query("SELECT * FROM action_runs WHERE message_id = $1 AND action_index = $2", [messageId, index]);
+    return r.rows[0] ? actionRun(r.rows[0]) : null;
+  }
 
   async createConversation(owner: Owner, title: string, clientRequestId?: string): Promise<Conversation> {
     const params = [owner.tenantId, owner.projectId, owner.subject, title, clientRequestId ?? null];
@@ -510,5 +537,18 @@ function toAttachment(r: any): StoredAttachment {
     extractedText: r.extracted_text ?? undefined,
     textExtracted: !!r.extracted_text,
     ...(r.reading ? { reading: r.reading } : {}),
+  };
+}
+
+function actionRun(r: Record<string, any>): ActionRun {
+  return {
+    messageId: r.message_id,
+    index: r.action_index,
+    status: r.status,
+    ranBy: r.ran_by,
+    message: r.result_message ?? undefined,
+    error: r.error ?? undefined,
+    createdAt: new Date(r.created_at).toISOString(),
+    finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : undefined,
   };
 }

@@ -75,9 +75,9 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Navigation and UI commands, run only on click | Verified [external consumer] | `sanitizeAction`, `onAction`, `commands` |
-| Menu registry, current-page context | Partial | `context()` is sent but not structured or documented as a registry |
-| Validated structured-data tools, permission checks, exact-parameter confirmation | Missing | — |
-| Re-check permission on click (restored answers too) | Missing | Actions are re-sanitized on read, not re-authorized |
+| Menu registry, current-page context | Verified [mock/adapter] (2.8.0) | `app.menu`, role-filtered; `context.path`/`title` in the prompt's application block. Gap: the block is not counted in the context budget |
+| Validated structured-data tools, permission checks, exact-parameter confirmation | Verified [mock/adapter] + [real local model] (2.8.0) | `app.tools` with typed parameters, unknown ones refused; confirmation dialog with every value; server tools run once with a signed assertion, against the FAKE application only. Gaps: no real application connected; anthropic/gemini adapters pass no tools |
+| Re-check permission on click (restored answers too) | Verified [mock/adapter] (2.8.0) | `POST …/actions/:index/check` with the current roles, owner only |
 
 ### F. Voice (v2)
 
@@ -137,7 +137,8 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | B: RAG evidence and evaluation | done | 2.5.0 | see `git log --oneline` ("Stage B") |
 | C: files | done | 2.6.0 | see `git log --oneline` ("Stage C") |
 | D: providers | done | 2.7.0 | see `git log --oneline` ("Stage D") |
-| E: application awareness and actions | next | — | — |
+| E: application awareness and actions | done | 2.8.0 | see `git log --oneline` ("Stage E") |
+| F: voice | next | — | — |
 
 ### Stage A results (9 Dec 2026)
 
@@ -263,3 +264,47 @@ Findings worth knowing when resuming:
 - **An edit made with a Python heredoc turned the escape `\n` into a real newline** in `scripts/fake-upstream.mjs`,
   so the fake upstream did not start. Use the Edit tool for escapes.
 
+
+### Stage E results (9 Dec 2026)
+
+Delivered (details in [ACTIONS.md](ACTIONS.md); checklist rows 132–139):
+- An `app` block per project: `menu` (internal paths, optional roles) and `tools` (typed parameters, optional roles,
+  `run: client | server`, `confirm`), checked when the project loads.
+- The model is given `open_page` and the tools for **this user only**, plus a short application block in the
+  prompt with the page the user is on. Adapters: `openai-compatible`, `ollama`, `mock`.
+- Every request from the model is sanitized and then authorized. Unknown or invalid parameters are refused, and a
+  refused request offers no button.
+- Every click is checked again with the user's roles at that moment (`POST …/check`), by the owner only.
+- A confirmation dialog lists every value exactly. Cancel runs nothing.
+- Server tools run at most once: claimed in `action_runs` (migration 010), `Idempotency-Key`, and a signed
+  assertion with purpose `tool`. A timeout is reported as `tool_outcome_unknown` and never re-run. The
+  application's own 401/403 is shown as `tool_refused`.
+- The review section `#actions`, with the FAKE application endpoint `/tools` on the fake upstream.
+
+Checks run (kinds kept apart):
+
+| Check | Kind | Result |
+|---|---|---|
+| typecheck, build | — | passed |
+| unit + integration, memory mode | [mock/adapter] | 280 passed, 20 skipped (opt-in live and PostgreSQL-only tests) |
+| unit + integration, PostgreSQL | [mock/adapter] | 303 passed, 8 skipped |
+| e2e, memory and PostgreSQL storage | [mock/adapter] | 28 passed each (includes `#actions` and "actions UI") |
+| pack:check | — | passed (2.8.0 tarballs, both `private: true`; migration 010 included) |
+| external:check | [external consumer] | headless 23/23, browser 12/12. These apps do not use `app`, which shows that 2.8 changes nothing for them. Rows 132–139 are not labelled [external consumer] |
+| Tool calling with a real local model (`npm run test:live`, `LIVE_TOOL_MODEL`) | [real local model] | qwen3.5: "open the reports page" gave `/reports`; asking for the admin page as a non-admin offered only `/reports`; ticket values `{title: "Printer jam", priority: "high"}` |
+| Server tools against a real application | — | **not done**: no real application is connected (out of scope; future per-application task) |
+
+Findings worth knowing when resuming:
+- **A Python heredoc turned `\b` in regular expressions into a backspace character** (`providers/mock.ts`). It was
+  found by tests and fixed. A scan of the repository found no other control characters. Edit files with escapes
+  only with the Edit tool or a node script.
+- **The panel's first busy guard was global**, so a quick second click on another button was dropped. It now
+  applies to each button separately.
+- **jose 6 no longer exports `KeyLike`.** Use `CryptoKey` in tests, as the auth helpers do. Typecheck caught it.
+- **The review page showed the queue's manual steps under every chat that keeps its conversation.** Fixed.
+- **Open gaps:**
+  - the application block is not counted in the context budget;
+  - conversation export does not include tool run results;
+  - the `anthropic` and `gemini` adapters do not pass tools yet.
+
+Next: **Stage F, voice.**

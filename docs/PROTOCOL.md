@@ -30,6 +30,7 @@ Every path is relative to the backend's base URL.
 | `GET /v1/projects/:id` | — | `ProjectInfo`: name, greeting, suggestions, features (`streaming`, `rag`, `attachments`, `persistence`), provider kind and model, `auth: { mode: "demo" \| "verified" }`. Never prompts, URLs or keys. Needs no credential. |
 | `GET /v1/projects/:id/me` | — | `Identity { subject, tenantId, projectId, roles, groups, method, demo }` as verified by the server |
 | `GET /v1/projects/:id/me/usage` | — | `UsageReport { day, user: { requests, inputTokens, outputTokens }, budget: { dailyTokensPerUser?, remainingForUser? } }`: the caller's own token use today (UTC), 2.7 |
+| `GET /v1/projects/:id/app?lang=en|ko` | — | `AppInfo { menu, tools }`: the pages and tools **this user** may use (2.8, empty when the project declares no `app`). See [ACTIONS.md](ACTIONS.md) |
 | `GET /v1/projects/:id/conversations?q=&limit=` | — | `{ conversations: Conversation[] }` for this user, newest first. `q` (2.4, at most 200 characters) searches titles and message text; `limit` 1–200, default 50 |
 | `GET /v1/projects/:id/conversations/:cid` | — | `Conversation` (2.4, owner only) |
 | `PATCH /v1/projects/:id/conversations/:cid` | `{ title }` | `Conversation` (2.4, owner only); `400 invalid_title` |
@@ -103,7 +104,7 @@ normal JSON error: `{ "error": { "code", "message", "retryable" } }`.
 | Type | Fields | Allowed |
 |---|---|---|
 | `navigate` | `to`, `external?`, `label?` | Internal paths start with `/` (not `//`). External links must use `http` or `https`. |
-| `ui_command` | `command`, `params?`, `label?` | `command` must match `[a-z][a-z0-9_]{0,63}`. Only hosts that registered a handler react to it. |
+| `ui_command` | `command`, `params?`, `label?`, `run?` (`client` | `server`, 2.8), `confirm?` (2.8) | `command` must match `[a-z][a-z0-9_]{0,63}`. Only hosts that registered a handler react to it, except `run: "server"`, which the panel runs through the server. |
 | `suggest_replies` | `replies` (up to 6 strings) | — |
 
 The server and the client both pass every action through `sanitizeAction`. Anything else is dropped, including the
@@ -324,6 +325,23 @@ Details: [PROVIDERS.md](PROVIDERS.md).
 - **New provider error codes** (in `error` events and failed turns, retryable):
   - `upstream_first_token_timeout` and `upstream_idle_timeout`.
   - `no_eligible_provider` (not retryable): every configured model was skipped.
+
+## Application actions (2.8)
+
+Details: [ACTIONS.md](ACTIONS.md). `BASE` = `/v1/projects/:id/conversations/:cid/messages/:mid/actions/:index`,
+where `:index` is the action's position in the assistant message's `actions`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST BASE/check?lang=` | — | `ActionCheck { allowed: true, action, run? }`, checked with the caller's roles **now**. `403 action_not_allowed` when no longer allowed |
+| `POST BASE/run` | `{ confirmed?: boolean }` | `ActionRunResult { status: "done" | "failed", message?, error?, alreadyRun? }`. Server tools only (`400 not_a_server_tool`); `409 confirmation_required` when the tool asks first and `confirmed` is not true |
+
+- Only the conversation's owner: anyone else gets `404 conversation_not_found`.
+- `404 message_not_found` or `action_not_found`; `400 invalid_action` when a stored action no longer validates.
+- A run happens at most once per action. A repeated `run` returns the first outcome with `alreadyRun: true`; a run
+  still in progress gives `failed` / `tool_started`.
+- Run error codes: `tool_refused` (the application said 401/403), `tool_failed_<status>`, `tool_outcome_unknown`
+  (timeout: it may have run), `tool_unreachable`.
 
 ## Legacy 1.x routes
 

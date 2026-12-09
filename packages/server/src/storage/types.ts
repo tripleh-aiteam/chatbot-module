@@ -33,6 +33,19 @@ export interface StoredMessage extends Message {
   sourceRefs: string[];
 }
 
+/** One server-tool run (2.8). At most one per (answer message, action index); never repeated. */
+export interface ActionRun {
+  messageId: string;
+  index: number;
+  /** "running" after a server stop means the outcome is unknown: it is reported as such, never run again. */
+  status: "running" | "done" | "failed";
+  ranBy: string;
+  message?: string;
+  error?: { code: string; message: string };
+  createdAt: string;
+  finishedAt?: string;
+}
+
 export interface StoredAttachment extends AttachmentRef {
   tenantId: string;
   projectId: string;
@@ -66,6 +79,13 @@ export interface ConversationStore {
   ): Promise<void>;
   /** Oldest first. `limit` keeps the most recent ones. Call only after getConversation succeeded for the owner. */
   listMessages(conversationId: string, limit?: number): Promise<StoredMessage[]>;
+  /**
+   * Server-tool runs (2.8). `claimActionRun` records a run as "running" only if none exists for this action; it
+   * returns `claimed: false` and the existing run otherwise (so a double click or two tabs never run it twice).
+   */
+  claimActionRun(messageId: string, index: number, ranBy: string): Promise<{ claimed: boolean; run: ActionRun }>;
+  finishActionRun(messageId: string, index: number, outcome: { status: "done" | "failed"; message?: string; error?: { code: string; message: string } }): Promise<void>;
+  getActionRun(messageId: string, index: number): Promise<ActionRun | null>;
   saveAttachment(a: StoredAttachment): Promise<void>;
   getAttachments(owner: Owner, ids: string[]): Promise<StoredAttachment[]>;
   close(): Promise<void>;

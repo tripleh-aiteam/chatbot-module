@@ -14,6 +14,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { readerOf } from "./auth/permissions.js";
 import type { Principal } from "./auth/types.js";
 import { WITHHELD_ANSWER } from "./history.js";
+import { actionFromToolCall, appPromptBlock, authorizeAction, toolSpecs } from "./app-registry.js";
 import { ContextTooLargeError, DEFAULT_ANSWER_TOKENS, DEFAULT_CONTEXT_WINDOW, DEFAULT_EVIDENCE_TOKENS, estimateTokens, planContext, type BudgetReport } from "./context-budget.js";
 import type { ProjectConfig, ProviderConfig } from "./projects.js";
 import { createProvider, createProviderChain, ProviderError, type ChatProvider, type PromptMessage } from "./providers/index.js";
@@ -365,9 +366,21 @@ export class ChatService {
       attachments: p.attachments,
       unreadableAttachments: p.unreadableAttachments,
       searched: p.searched,
+      app: appPromptBlock(project, principal, input.context, input.language),
     });
     let text = "";
     const actions: ChatAction[] = [];
+    // every proposal is checked against the project's application registry for THIS user before it is offered
+    const offer = (raw: unknown, from: "action" | "tool_call") => {
+      const safe = sanitizeAction(raw);
+      const auth = safe ? authorizeAction(project, principal, safe, input.language) : ({ ok: false, reason: "unsafe or unknown action" } as const);
+      if (!auth.ok) {
+        this.deps.log.warn({ project: project.id, from, reason: auth.reason }, "dropped a proposed action");
+        return;
+      }
+      actions.push(auth.action);
+      emit({ event: "action", data: { action: auth.action } });
+    };
     let finishReason: "stop" | "length" | "cancelled" = "stop";
     let usage: { inputTokens?: number; outputTokens?: number } | undefined;
     let answeredBy: AnsweredBy | undefined;
@@ -389,6 +402,7 @@ export class ChatService {
           citations: p.citations,
           context: input.context,
           carries: { evidence: p.evidence.length > 0, attachments: p.attachments.length > 0 },
+          tools: project.app ? toolSpecs(project, principal) : undefined,
         },
         signal,
       )) {
@@ -397,13 +411,9 @@ export class ChatService {
           text += chunk.delta;
           emit({ event: "token", data: { delta: chunk.delta } });
         } else if (chunk.type === "action") {
-          const action = sanitizeAction(chunk.action);
-          if (action) {
-            actions.push(action);
-            emit({ event: "action", data: { action } });
-          } else {
-            this.deps.log.warn({ project: project.id }, "dropped an unsafe or unknown action from the provider");
-          }
+          offer(chunk.action, "action");
+        } else if (chunk.type === "tool_call") {
+          offer(actionFromToolCall(project, principal, chunk.name, chunk.arguments), "tool_call");
         } else if (chunk.type === "usage") {
           usage = { inputTokens: chunk.inputTokens, outputTokens: chunk.outputTokens };
         } else if (chunk.type === "route") {
@@ -495,9 +505,12 @@ export function buildPrompt(
     unreadableAttachments?: string[];
     /** Knowledge was searched for this turn: with no evidence, the model is told that nothing was found. */
     searched?: boolean;
+    /** The application block (2.8, app-registry.ts appPromptBlock): pages and tools this user may use. */
+    app?: string | null;
   },
 ): PromptMessage[] {
   const blocks: string[] = [];
+  if (input.app) blocks.push(input.app);
   if (input.evidence.length) blocks.push("CONTEXT:\n" + input.evidence.map((e) => e.text).join("\n\n"));
   if (input.attachments.length) blocks.push("ATTACHMENTS:\n" + input.attachments.map((a) => `--- ${a.name}${a.cut ? " (cut to fit)" : ""} ---\n${a.text}`).join("\n\n"));
   const unreadable = input.unreadableAttachments ?? [];

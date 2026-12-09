@@ -26,6 +26,7 @@ Contents: [1. Data inventory](#1-data-inventory) · [2. Export](#2-export) · [3
 | Deletion ledger (ids, times, reason, owner hash) | `conversation_deletions` | operations | written; holds no content |
 | File clean-up jobs (storage key, attempts, error code) | `cleanup_jobs` | operations | written; holds no content |
 | Retention activations and run records (counts) | `retention_activations`, `retention_runs` | operations | unchanged |
+| Server tool runs: who, status, the application's short reply, error code, times (2.8; no parameters) | `action_runs` | conversation (by message) | deleted with the message; **not** in the export yet |
 | Daily token counts per user, provider and model (2.7; no text) | `usage_daily` | operations (budgets) | unchanged: counts stay until an operator removes old days |
 
 Rules that follow from the table:

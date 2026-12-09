@@ -28,7 +28,8 @@ import { splitSystem } from "../src/providers/anthropic.js";
 import { utcDay } from "../src/chat-service.js";
 import { createMemoryStorage } from "../src/storage/memory.js";
 import { createPostgresStorage } from "../src/storage/postgres.js";
-import type { Storage } from "../src/storage/types.js";
+import type { Storage, UsageEntry } from "../src/storage/types.js";
+import { estimateTokens } from "../src/context-budget.js";
 import { principal, project, streamChat, testApp } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -577,13 +578,21 @@ describe.each(STORES)("providers through the API (%s store)", (_kind, makeStorag
   it("estimates tokens when the provider reports none, and marks them as estimated", async () => {
     const pid = `pv-${randomUUID().slice(0, 8)}`;
     const storage = makeStorage();
-    const { app } = await testApp({ storage, projects: [project({ id: pid })] }); // the built-in mock reports no usage
+    // record what is written (the totals do not show the estimated flag)
+    const written: UsageEntry[] = [];
+    const add = storage.usage.add.bind(storage.usage);
+    storage.usage.add = async (e) => (written.push(e), add(e));
+    const ANSWER = "twelve chars"; // a provider that reports NO usage (the built-in mock does report word counts)
+    const silent: ChatProvider = { kind: "ollama", model: "silent", stream: async function* () { yield { type: "text", delta: ANSWER }; } };
+    const { app } = await testApp({ storage, projects: [project({ id: pid, provider: { kind: "ollama", model: "silent" } })], providerForConfig: () => silent });
     try {
       await streamChat(app, pid, { message: "When is the beta launch?" }, H("carol"));
       const t = await until(() => storage.usage.totals({ tenantId: "demo", projectId: pid, day: utcDay(), subject: "demo:carol" }), (v) => v.requests === 1);
       expect(t.requests).toBe(1);
-      expect(t.inputTokens).toBeGreaterThan(0);
-      expect(t.outputTokens).toBeGreaterThan(0);
+      expect(written).toHaveLength(1);
+      expect(written[0]).toMatchObject({ estimated: true, provider: "ollama", model: "silent", outputTokens: estimateTokens(ANSWER) });
+      expect(written[0].inputTokens).toBeGreaterThan(estimateTokens("When is the beta launch?")); // the whole prompt, system text included
+      expect(t).toEqual({ requests: 1, inputTokens: written[0].inputTokens, outputTokens: estimateTokens(ANSWER) });
     } finally {
       await app.close();
     }

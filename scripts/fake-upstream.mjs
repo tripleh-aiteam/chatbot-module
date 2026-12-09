@@ -18,6 +18,9 @@
  *   POST /cloud/v1/messages                -> FAKE cloud model in the Anthropic Messages stream format (#providers
  *                                             review). It is not Anthropic and calls nothing; it records the prompts
  *                                             it received so the review can show what a cloud fallback was sent.
+ *   POST /tools                            -> FAKE application endpoint for server tools (#actions review): verifies
+ *                                             the assertion (purpose "tool"), applies ITS OWN role rule, answers each
+ *                                             Idempotency-Key once and records the runs (claims and parameters).
  */
 import http from "node:http";
 import { existsSync, readFileSync } from "node:fs";
@@ -50,6 +53,8 @@ let docs = initial();
 let mode = "ok";
 const calls = [];
 const cloudPrompts = [];
+const toolRuns = []; // { sub, tool, params, key, status }
+const toolAnswers = new Map(); // Idempotency-Key -> the answer already given
 
 const canRead = (d, c) => d.tenant === c.tenant && (d.users === "*" || d.users.includes(c.sub) || d.groups.some((g) => (c.groups ?? []).includes(g)));
 
@@ -120,7 +125,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { results });
     }
     if (url.pathname === "/_review/state") {
-      return send(res, 200, { kind: "FAKE upstream (development only)", mode, documents: docs.map(({ text: _t, ...d }) => d), calls, cloudPrompts }, origin);
+      return send(res, 200, { kind: "FAKE upstream (development only)", mode, documents: docs.map(({ text: _t, ...d }) => d), calls, cloudPrompts, toolRuns }, origin);
     }
     if (url.pathname === "/_review/revoke" && req.method === "POST") {
       const { doc, user } = await body(req);
@@ -142,7 +147,32 @@ const server = http.createServer(async (req, res) => {
       mode = "ok";
       calls.length = 0;
       cloudPrompts.length = 0;
+      toolRuns.length = 0;
+      toolAnswers.clear();
       return send(res, 200, { reset: true }, origin);
+    }
+    if (url.pathname === "/tools" && req.method === "POST") {
+      let claims;
+      try {
+        claims = await verify(req);
+        if (claims.purpose !== "tool") throw new Error("not a tool assertion");
+      } catch (e) {
+        record({ path: "/tools", status: 401, reason: e.code ?? e.message });
+        return send(res, 401, { error: { message: "invalid or missing assertion" } });
+      }
+      const key = String(req.headers["idempotency-key"] ?? "");
+      if (key && toolAnswers.has(key)) return send(res, 200, toolAnswers.get(key)); // the same action: the same answer, done once
+      const input = await body(req);
+      const run = { sub: claims.sub, tool: input.tool, params: input.params, key };
+      // the application's OWN rule, whatever the chatbot offered: closing a ticket needs the admin role
+      if (input.tool === "close_ticket" && !(claims.roles ?? []).includes("admin")) {
+        toolRuns.push({ ...run, status: 403 });
+        return send(res, 403, { error: { message: "FAKE application: only admins may close tickets." } });
+      }
+      const answer = { message: input.tool === "close_ticket" ? `FAKE ticket ${input.params?.id} closed.` : `FAKE ticket T-${toolRuns.length + 1} created: ${input.params?.title} (${input.params?.priority ?? "low"}).` };
+      toolRuns.push({ ...run, status: 200 });
+      if (key) toolAnswers.set(key, answer);
+      return send(res, 200, answer);
     }
     if (url.pathname === "/health") return send(res, 200, { ok: true, kind: "FAKE upstream" }, origin);
     // FAKE OCR for the #files review: answers every image with the same fictional text. No real recognition.

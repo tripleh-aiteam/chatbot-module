@@ -37,6 +37,7 @@ import { LifecycleError } from "./lifecycle/types.js";
 import { QueueEvents } from "./queue/events.js";
 import { registerQueueRoutes } from "./queue/routes.js";
 import { cleanTitle, registerConversationRoutes } from "./conversations/routes.js";
+import { registerActionRoutes } from "./actions/routes.js";
 import { QueueService, type QueueServiceOptions } from "./queue/service.js";
 import { QueueError } from "./queue/types.js";
 import { QueueWorker, type WorkerOptions } from "./queue/worker.js";
@@ -260,6 +261,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   registerQueueRoutes(app, withPrincipal, queue);
   registerConversationRoutes(app, withPrincipal, { conversations: deps.storage.conversations, queue });
+  registerActionRoutes(app, withPrincipal, { conversations: deps.storage.conversations, log: app.log });
   registerLifecycleRoutes(app, withPrincipal, { service: lifecycle, retention, cleanup, store: deps.storage.lifecycle, faults, devControls });
 
   app.get<{ Params: { projectId: string; conversationId: string } }>(

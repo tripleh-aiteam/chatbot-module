@@ -170,7 +170,7 @@ describe("example adapter configuration", () => {
   it("the review projects file is verified, devOnly, and resolves env: upstream URLs (or refuses to load)", async () => {
     const { fileURLToPath } = await import("node:url");
     const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../projects.review.json");
-    const keys = ["CHATBOT_REVIEW_UPSTREAM_SEARCH_URL", "CHATBOT_REVIEW_UPSTREAM_ACCESS_URL", "CHATBOT_REVIEW_UPSTREAM_OCR_URL", "CHATBOT_REVIEW_UPSTREAM_CLOUD_URL"] as const;
+    const keys = ["CHATBOT_REVIEW_UPSTREAM_SEARCH_URL", "CHATBOT_REVIEW_UPSTREAM_ACCESS_URL", "CHATBOT_REVIEW_UPSTREAM_OCR_URL", "CHATBOT_REVIEW_UPSTREAM_CLOUD_URL", "CHATBOT_REVIEW_UPSTREAM_TOOLS_URL"] as const;
     const saved = keys.map((k) => process.env[k]);
     try {
       for (const k of keys) delete process.env[k];
@@ -180,8 +180,10 @@ describe("example adapter configuration", () => {
       process.env.CHATBOT_REVIEW_UPSTREAM_OCR_URL = "http://127.0.0.1:1/ocr";
       expect(() => ProjectRegistry.fromFile(file)).toThrow(/fallbacks\[0\]\.baseUrl env:CHATBOT_REVIEW_UPSTREAM_CLOUD_URL is not set/);
       process.env.CHATBOT_REVIEW_UPSTREAM_CLOUD_URL = "http://127.0.0.1:1/cloud";
+      expect(() => ProjectRegistry.fromFile(file)).toThrow(/CHATBOT_REVIEW_UPSTREAM_TOOLS_URL is not set/);
+      process.env.CHATBOT_REVIEW_UPSTREAM_TOOLS_URL = "http://127.0.0.1:1/tools";
       const registry = ProjectRegistry.fromFile(file);
-      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget"]);
+      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget", "review-actions"]);
       expect(registry.get("review-lifecycle")!.devLifecycleControls).toBe(true); // development-only, refused in production
       const mock = registry.get("review-queue")!.provider;
       expect(mock.kind === "mock" && mock.faults).toBe(true); // development-only fault injection, refused in production
@@ -195,6 +197,9 @@ describe("example adapter configuration", () => {
       // the FAKE cloud fallback: its address comes from the environment, its key is a reference, never a literal
       expect(registry.get("review-providers")!.fallbacks?.[0]).toMatchObject({ kind: "anthropic", baseUrl: "http://127.0.0.1:1/cloud", apiKey: "env:CHATBOT_REVIEW_FAKE_CLOUD_KEY" });
       expect(registry.get("review-budget")!.budget).toEqual({ dailyTokensPerUser: 1000 });
+      // the fictional application: its server tools call an address from the environment, with a signed identity
+      const tools = registry.get("review-actions")!.app!.tools!;
+      expect(tools.filter((t) => t.run === "server").map((t) => [t.name, t.server?.url, t.server?.identity?.mode])).toEqual([["create_ticket", "http://127.0.0.1:1/tools", "signed-assertion"], ["close_ticket", "http://127.0.0.1:1/tools", "signed-assertion"]]);
     } finally {
       keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
     }

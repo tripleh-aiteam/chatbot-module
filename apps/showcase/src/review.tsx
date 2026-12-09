@@ -1249,6 +1249,101 @@ const PROVIDERS: Check[] = [
   },
 ];
 
+const AP = "review-actions";
+const ac = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: AP, getToken: () => token(user) });
+const runsOf = async (key: string) => ((await up("/_review/state")).toolRuns ?? []).filter((r: { key: string }) => r.key === key) as { sub: string; tool: string; params: unknown; status: number }[];
+
+const ACTIONS: Check[] = [
+  {
+    id: "act-by-role",
+    title: "Each user is told only the pages and tools their roles allow",
+    expect: "Alice: reports, tickets; no admin page, no export tool. Carol (admin): also the admin page and the export tool",
+    run: async () => {
+      const a = await ac("alice").appInfo();
+      const c = await ac("carol").appInfo();
+      const ids = (i: typeof a) => `${i.menu.map((m) => m.id).join(",")} | ${i.tools.map((t) => t.name).join(",")}`;
+      return ok(
+        ids(a) === "reports,tickets | create_ticket,close_ticket" && ids(c) === "reports,tickets,admin | create_ticket,close_ticket,export_report",
+        `Alice ${ids(a)}; Carol ${ids(c)}`,
+      );
+    },
+  },
+  {
+    id: "act-offer-allowed-only",
+    title: "The model may ask for any page, but only an allowed one is offered as a button",
+    expect: "'go to page reports' gives a /reports button; 'go to page admin' as Alice gives no button",
+    run: async () => {
+      const yes = await ac().send({ message: `go to page reports ${RUN}`, useKnowledge: false });
+      const no = await ac().send({ message: `go to page admin ${RUN}`, useKnowledge: false });
+      const nav = yes.actions?.[0];
+      return ok(
+        nav?.type === "navigate" && nav.to === "/reports" && (no.actions ?? []).length === 0,
+        `reports: ${JSON.stringify(yes.actions ?? [])}; admin: ${JSON.stringify(no.actions ?? [])}`,
+      );
+    },
+  },
+  {
+    id: "act-confirm-exact",
+    title: "A server tool is offered with its exact checked values and does not run without confirmation",
+    expect: "create_ticket {title: Printer jam <run>, priority: high}, confirm true; running without confirmation is 409 and the FAKE application receives nothing",
+    run: async () => {
+      const r = await ac().send({ message: `use tool create_ticket {"title":"Printer jam ${RUN}","priority":"high","owner":"mallory"}`, useKnowledge: false });
+      const a = r.actions?.[0];
+      // an unknown parameter ("owner") is refused, so the action must not be offered at all
+      const r2 = await ac().send({ message: `use tool create_ticket {"title":"Printer jam ${RUN}","priority":"high"}`, useKnowledge: false });
+      const b = r2.actions?.[0];
+      const code = await codeOf(ac().runAction(r2.conversationId, r2.message.id, 0));
+      const runs = await runsOf(`${r2.message.id}:0`);
+      return ok(
+        !a && b?.type === "ui_command" && b.run === "server" && b.confirm === true && JSON.stringify(b.params) === JSON.stringify({ title: `Printer jam ${RUN}`, priority: "high" }) && code === "409 confirmation_required" && runs.length === 0,
+        `with an unknown parameter: ${a ? "offered" : "not offered"}; offered ${JSON.stringify(b ?? null)}; run without confirmation: ${code}; FAKE application runs: ${runs.length}`,
+      );
+    },
+  },
+  {
+    id: "act-run-once",
+    title: "Confirmed, the tool runs once as the signed-in user; a second click does not run it again",
+    expect: "first run done ('FAKE ticket … created'); second run alreadyRun; the FAKE application saw one call from alice with the same values",
+    run: async () => {
+      const r = await ac().send({ message: `use tool create_ticket {"title":"Once ${RUN}","priority":"low"}`, useKnowledge: false });
+      const first = await ac().runAction(r.conversationId, r.message.id, 0, { confirmed: true });
+      const second = await ac().runAction(r.conversationId, r.message.id, 0, { confirmed: true });
+      const runs = await runsOf(`${r.message.id}:0`);
+      return ok(
+        first.status === "done" && /FAKE ticket T-\d+ created: Once/.test(first.message ?? "") && second.alreadyRun === true && runs.length === 1 && runs[0].sub === "alice" && JSON.stringify(runs[0].params) === JSON.stringify({ title: `Once ${RUN}`, priority: "low" }),
+        `first ${JSON.stringify(first)}; second ${JSON.stringify(second)}; FAKE application runs ${JSON.stringify(runs)}`,
+      );
+    },
+  },
+  {
+    id: "act-app-own-rule",
+    title: "The application keeps its own permission: the chatbot offering a tool does not let the user past it",
+    expect: "Alice's close_ticket reaches the FAKE application, which refuses (403); the result is failed tool_refused. Carol's is done",
+    run: async () => {
+      const ra = await ac("alice").send({ message: `use tool close_ticket {"id":"T-1"}`, useKnowledge: false });
+      const a = await ac("alice").runAction(ra.conversationId, ra.message.id, 0, { confirmed: true });
+      const rc = await ac("carol").send({ message: `use tool close_ticket {"id":"T-2"}`, useKnowledge: false });
+      const c = await ac("carol").runAction(rc.conversationId, rc.message.id, 0, { confirmed: true });
+      return ok(
+        a.status === "failed" && a.error?.code === "tool_refused" && c.status === "done" && /closed/.test(c.message ?? ""),
+        `Alice ${JSON.stringify(a)}; Carol ${JSON.stringify(c)}`,
+      );
+    },
+  },
+  {
+    id: "act-other-user",
+    title: "Nobody can check or run an action in someone else's conversation",
+    expect: "Bob checking or running Alice's action: 404 conversation_not_found; nothing reaches the FAKE application",
+    run: async () => {
+      const r = await ac("alice").send({ message: `use tool create_ticket {"title":"Mine ${RUN}"}`, useKnowledge: false });
+      const check = await codeOf(ac("bob").checkAction(r.conversationId, r.message.id, 0));
+      const run = await codeOf(ac("bob").runAction(r.conversationId, r.message.id, 0, { confirmed: true }));
+      const runs = await runsOf(`${r.message.id}:0`);
+      return ok(check === "404 conversation_not_found" && run === "404 conversation_not_found" && runs.length === 0, `check ${check}; run ${run}; FAKE application runs ${runs.length}`);
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -1350,6 +1445,21 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
     ),
     checks: PROVIDERS,
     chat: { project: PP, persist: true },
+  },
+  {
+    id: "actions",
+    title: "13. Application pages and actions",
+    intro: (
+      <>
+        Project <code>review-actions</code> declares a <strong>fictional</strong> application (Brightleaf Desk): three pages, one for administrators only, and three tools.
+        The mock model turns <code>go to page reports</code> or <code>use tool create_ticket {"{"}&quot;title&quot;:&quot;Printer jam&quot;{"}"}</code> into a request; the
+        server offers a button only when the user may use it, with checked values. Each click is checked again; server tools show the exact values and ask first, then
+        run once on the FAKE application endpoint (<code>/tools</code> on the fake upstream), which checks a signed identity and keeps its own rules. A role removed after
+        an answer is covered by the automated tests (the review identity provider cannot change roles).
+      </>
+    ),
+    checks: ACTIONS,
+    chat: { project: AP, persist: true },
   },
 ];
 
@@ -1453,8 +1563,27 @@ function TryIt({ project, section, persist = false }: { project: string; section
         persistConversation={persist}
         style={{ height: 420 }}
       />
-      {persist && (section === "lifecycle" ? <LifecycleSteps /> : section === "messages" ? <MessageSteps /> : <QueueSteps />)}
+      {section === "lifecycle" ? <LifecycleSteps /> : section === "messages" ? <MessageSteps /> : section === "queue" ? <QueueSteps /> : section === "actions" ? <ActionSteps /> : null}
     </details>
+  );
+}
+
+/** Manual steps for the actions section. */
+function ActionSteps() {
+  return (
+    <ol data-testid="action-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        As alice, send <code>go to page reports</code>: a button for the Reports page appears. Send <code>go to page admin</code>: no button (alice is not an
+        administrator). Switch to carol and try again: the Administration button appears.
+      </li>
+      <li>
+        Send <code>use tool create_ticket {"{"}"title":"Printer jam","priority":"high"{"}"}</code>, then click the button: a dialog lists the exact values. Cancel runs
+        nothing. Click it again and confirm: the result appears under the answer. Clicking once more says it already ran.
+      </li>
+      <li>
+        As alice, send <code>use tool close_ticket {"{"}"id":"T-1"{"}"}</code> and confirm: the FAKE application refuses it with its own rule. As carol it is closed.
+      </li>
+    </ol>
   );
 }
 

@@ -139,7 +139,7 @@ export class ProviderChain implements ChatProvider {
         let routed = false;
         try {
           for await (const chunk of withDeadlines(e.provider, { ...input, maxOutputTokens: input.maxOutputTokens ?? e.maxOutputTokens }, signal, e.firstTokenMs, e.idleMs)) {
-            if (!routed && (chunk.type === "text" || chunk.type === "action")) {
+            if (!routed && (chunk.type === "text" || chunk.type === "action" || chunk.type === "tool_call")) {
               routed = true;
               yield { type: "route", provider: e.provider.kind, model: e.provider.model, index: i, fallback: i > 0, skipped: [...skipped] };
             }

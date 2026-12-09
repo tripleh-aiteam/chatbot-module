@@ -248,6 +248,14 @@ Semantics: [PROVIDERS.md](PROVIDERS.md).
 | 129 | Usage counting (provider numbers or estimates), own numbers only | `usage_daily`, migration 009, `GET …/me/usage`, `myUsage()` | "usage totals add up…", "estimates tokens…", `client.test.ts`; review `prov-usage` | ✅ |
 | 130 | Which model answered, stored and shown | `Message.answeredBy`, `messages.answered_by`, panel note | API "a fallback answers… records who answered"; `ChatPanel.test.tsx`; e2e "providers UI" | ✅ |
 | 131 | Local review `#providers` | `review.tsx`, projects `review-providers`, `review-budget` | e2e `review.spec.ts` | ✅ |
+| 132 | Application registry: pages and tools, checked at load | `app-registry.ts` `validateApp`, `projects.ts` | `actions.test.ts` "refuses unsafe or ambiguous declarations…"; `units.test.ts` review projects | ✅ |
+| 133 | Exact parameter checks; unknown parameters refused | `checkParams` | "checks parameters exactly…"; review `act-confirm-exact` | ✅ |
+| 134 | The model is told and offered only this user's pages and tools | `toolSpecs`, `appPromptBlock`, `authorizeAction`, `ChatService.offer` | "offers only what this user may use…", "tells the model only…", API "offers proposals only…", "the model is told only…"; review `act-by-role`, `act-offer-allowed-only` | ✅ |
+| 135 | Tool calling in adapters | `openai-compatible.ts`, `ollama.ts`, `mock.ts` | fake servers; `npm run test:live` "live tool calling" with qwen3.5 **[Real-local-model-tested]** | ✅ (anthropic and gemini do not pass tools yet) |
+| 136 | Every click re-checked with current roles, owner only | `POST …/actions/:index/check`, panel `clickAction` | "a click is re-checked with the user's CURRENT roles…"; `ChatPanel.test.tsx`; review `act-other-user` | ✅ |
+| 137 | Confirmation with exact values before a server tool | panel dialog, `409 confirmation_required` | "a server tool runs only after confirmation…"; `ChatPanel.test.tsx`; e2e "actions UI" | ✅ |
+| 138 | Server tool runs once, as the user, with a signed assertion and an idempotency key; honest failures | `tool-runner.ts`, `action_runs` (migration 010) | "…exactly once, as the clicking user", "a failed or timed-out tool is reported honestly and never repeated", "deleting the conversation deletes its tool runs"; review `act-run-once`, `act-app-own-rule` | ✅ against the FAKE application only; **no real application connected** |
+| 139 | Local review `#actions` | `review.tsx`, project `review-actions`, fake upstream `/tools` | e2e `review.spec.ts` | ✅ |
 
 ## Product backlog against the original requirements
 

@@ -136,3 +136,56 @@ describe.skipIf(!url)(`live fallback to a real local model (dead main model, the
     }
   }, 180_000);
 });
+
+const toolModel = process.env.LIVE_TOOL_MODEL ?? "qwen3.5:latest"; // gemma3 has no tool calling in Ollama
+describe.skipIf(!url)(`live tool calling with a real local model (Ollama ${toolModel})`, () => {
+  it("proposes only pages and tools the server offered; the server validates them before they are shown", async () => {
+    const pid = "live-tools";
+    const headers = { "x-chatbot-user": `live-${randomUUID().slice(0, 6)}` };
+    const { app } = await testApp({
+      projects: [
+        project({
+          id: pid,
+          name: "Brightleaf Desk (fictional)",
+          provider: { kind: "ollama", baseUrl: url, model: toolModel, options: { temperature: 0 } },
+          rag: { kind: "none" },
+          auth: { kind: "demo", roles: ["contributor"] },
+          app: {
+            menu: [
+              { id: "reports", label: "Reports", path: "/reports" },
+              { id: "admin", label: "Admin", path: "/admin", roles: ["admin"] }, // hidden from this user and the model
+            ],
+            tools: [
+              {
+                name: "create_ticket",
+                label: "Create a ticket",
+                description: "Create a support ticket.",
+                run: "client",
+                params: { title: { type: "string", required: true, maxLength: 80 }, priority: { type: "string", enum: ["low", "high"] } },
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    try {
+      const ask = async (message: string) => {
+        const r = await app.inject({ method: "POST", url: `/v1/projects/${pid}/chat`, payload: { message }, headers });
+        expect(r.statusCode, r.body).toBe(200);
+        return r.json() as { actions?: { type: string; to?: string; command?: string; params?: Record<string, unknown> }[] };
+      };
+      const nav = await ask("Please take me to the reports page.");
+      expect(nav.actions).toContainEqual({ type: "navigate", to: "/reports", label: "Reports" });
+      const admin = await ask("Open the admin page for me.");
+      expect((admin.actions ?? []).some((a) => a.to === "/admin")).toBe(false);
+      const ticket = await ask("Create a support ticket titled Printer jam with high priority.");
+      const t = (ticket.actions ?? []).find((a) => a.command === "create_ticket");
+      expect(t, JSON.stringify(ticket.actions)).toBeDefined();
+      expect(t!.params).toMatchObject({ priority: "high" });
+      expect(String(t!.params!.title).toLowerCase()).toContain("printer jam");
+      console.log(`[live] ${toolModel} tools: nav=${JSON.stringify(nav.actions)} admin=${JSON.stringify(admin.actions ?? [])} ticket=${JSON.stringify(ticket.actions)}`);
+    } finally {
+      await app.close();
+    }
+  }, 300_000);
+});

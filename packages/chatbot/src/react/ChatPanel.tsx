@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentType, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { checkCitations, type AttachmentRef, type ChatAction, type Citation } from "../client/index.js";
+import type { ActionRunResult } from "../protocol/index.js";
 import { copyText } from "./clipboard.js";
 import { ConversationList } from "./ConversationList.js";
 import { Markdown } from "./markdown.js";
@@ -113,10 +114,18 @@ export function ChatPanel(props: ChatPanelProps) {
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
   const [decision, setDecision] = useState<{ kind: "edit" | "regenerate"; id: string; text?: string; pending: number } | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  // actions (2.8): the one waiting for confirmation, the one being checked or run, and per-action outcomes
+  const [actionConfirm, setActionConfirm] = useState<{ turnId: string; index: number; action: Extract<ChatAction, { type: "ui_command" }> } | null>(null);
+  const [actionBusy, setActionBusy] = useState<Record<string, true>>({});
+  const busy = (key: string, on: boolean) => setActionBusy((b) => { const n = { ...b }; if (on) n[key] = true; else delete n[key]; return n; });
+  const [actionNotes, setActionNotes] = useState<Record<string, { kind: "ok" | "error"; text: string }>>({});
+  const actionCancelRef = useRef<HTMLButtonElement>(null);
 
   // a different conversation (New chat, a branch, deletion elsewhere) closes menus, dialogs and edits
   useEffect(() => {
     setMenuOpen(false);
+    setActionConfirm(null);
+    setActionNotes({});
     setConfirming(false);
     setExported(null);
     setRenaming(null);
@@ -126,6 +135,9 @@ export function ChatPanel(props: ChatPanelProps) {
   useEffect(() => {
     if (confirming) cancelRef.current?.focus();
   }, [confirming]);
+  useEffect(() => {
+    if (actionConfirm) actionCancelRef.current?.focus();
+  }, [actionConfirm]);
 
   async function doExport(format: "json" | "markdown") {
     setMenuOpen(false);
@@ -224,6 +236,69 @@ export function ChatPanel(props: ChatPanelProps) {
     } else if (action.type === "suggest_replies") {
       /* rendered as buttons; nothing to do */
     }
+  }
+
+  const noteRun = (key: string, r: ActionRunResult) =>
+    setActionNotes((n) => ({
+      ...n,
+      [key]: { kind: r.status === "done" ? "ok" : "error", text: `${r.alreadyRun ? `${t.actionAlreadyRun} ` : ""}${r.status === "done" ? (r.message ?? t.actionDone) : (r.error?.message ?? t.actionFailed)}` },
+    }));
+
+  /**
+   * A click on an offered action (2.8): the server re-checks it for this user now (also for answers restored from
+   * history), then the user confirms the exact details when the tool asks for it, then it runs: in this page, or on
+   * the server for server tools. A server older than 2.8 has no check route; then page actions run as before and
+   * server tools are refused.
+   */
+  async function clickAction(turnId: string, index: number, offered: ChatAction) {
+    const key = `${turnId}:${index}`;
+    if (actionBusy[key]) return;
+    let action = offered;
+    const cid = chat.conversationId;
+    if (cid) {
+      busy(key, true);
+      try {
+        const check = await chat.client.checkAction(cid, turnId, index, language);
+        action = check.action;
+        if (check.run) {
+          noteRun(key, check.run);
+          return;
+        }
+      } catch (e) {
+        const err = e as { status?: number; code?: string };
+        const oldServer = err.status === 404 && !["conversation_not_found", "message_not_found", "action_not_found"].includes(err.code ?? "");
+        if (!oldServer || (offered.type === "ui_command" && offered.run === "server")) {
+          setActionNotes((n) => ({ ...n, [key]: { kind: "error", text: err.status === 403 ? t.actionNotAllowed : t.actionCheckFailed } }));
+          return;
+        }
+      } finally {
+        busy(key, false);
+      }
+    }
+    if (action.type === "ui_command" && action.confirm) {
+      setActionConfirm({ turnId, index, action });
+      return;
+    }
+    await executeAction(turnId, index, action, false);
+  }
+
+  async function executeAction(turnId: string, index: number, action: ChatAction, confirmed: boolean) {
+    const key = `${turnId}:${index}`;
+    if (action.type === "ui_command" && action.run === "server") {
+      const cid = chat.conversationId;
+      if (!cid) return;
+      busy(key, true);
+      try {
+        noteRun(key, await chat.client.runAction(cid, turnId, index, { confirmed }));
+      } catch (e) {
+        const err = e as { status?: number; message?: string };
+        setActionNotes((n) => ({ ...n, [key]: { kind: "error", text: err.status === 403 ? t.actionNotAllowed : (err.message ?? t.actionFailed) } }));
+      } finally {
+        busy(key, false);
+      }
+      return;
+    }
+    runAction(action);
   }
 
   async function openConversation(id: string) {
@@ -392,6 +467,49 @@ export function ChatPanel(props: ChatPanelProps) {
         </div>
       )}
 
+      {actionConfirm && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 6, background: "var(--thcb-overlay)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="chatbot-action-confirm-title"
+            data-testid="chatbot-action-confirm"
+            onKeyDown={(e) => e.key === "Escape" && setActionConfirm(null)}
+            style={{ background: "var(--thcb-bg)", borderRadius: 10, padding: 16, maxWidth: 380, boxShadow: "var(--thcb-shadow)", border: "1px solid var(--thcb-border)" }}
+          >
+            <strong id="chatbot-action-confirm-title">{t.actionConfirmTitle(actionConfirm.action.label ?? actionConfirm.action.command)}</strong>
+            <p style={{ fontSize: 13, lineHeight: 1.45, margin: "8px 0" }}>{actionConfirm.action.run === "server" ? t.actionConfirmServer : t.actionConfirmPage}</p>
+            {/* the exact parameters, as text: exactly what will be sent */}
+            <dl data-testid="chatbot-action-params" style={{ fontSize: 13, margin: "0 0 12px", display: "grid", gridTemplateColumns: "auto 1fr", gap: "2px 10px" }}>
+              {Object.entries(actionConfirm.action.params ?? {}).map(([k, v]) => (
+                <div key={k} style={{ display: "contents" }}>
+                  <dt style={{ fontWeight: 600 }}>{k}</dt>
+                  <dd style={{ margin: 0, wordBreak: "break-word" }}>{typeof v === "string" ? v : JSON.stringify(v)}</dd>
+                </div>
+              ))}
+              {!Object.keys(actionConfirm.action.params ?? {}).length && <dd style={{ margin: 0, gridColumn: "1 / -1", opacity: 0.7 }}>{t.actionNoParams}</dd>}
+            </dl>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button ref={actionCancelRef} type="button" className="thcb-btn" data-testid="chatbot-action-cancel" onClick={() => setActionConfirm(null)}>
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                className="thcb-btn-primary"
+                data-testid="chatbot-action-confirm-run"
+                onClick={() => {
+                  const c = actionConfirm;
+                  setActionConfirm(null);
+                  void executeAction(c.turnId, c.index, c.action, true);
+                }}
+              >
+                {t.actionConfirmRun}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="thcb-body">
         {showColumn && list()}
         <div className="thcb-main">
@@ -466,7 +584,9 @@ export function ChatPanel(props: ChatPanelProps) {
                 t={t}
                 components={components}
                 allowImage={allowImage}
-                onAction={runAction}
+                onAction={(a, i) => void clickAction(turn.id, i, a)}
+                actionBusy={actionBusy}
+                actionNotes={actionNotes}
                 onReply={sendChip}
                 controls={canBranch}
                 editing={editingMsg?.id === turn.id ? editingMsg : null}
@@ -704,7 +824,10 @@ interface TurnProps {
   t: ChatText;
   components?: ChatComponents;
   allowImage?: (src: string) => boolean;
-  onAction: (a: ChatAction) => void;
+  onAction: (a: ChatAction, index: number) => void;
+  /** "<turnId>:<index>" of the action being checked or run. */
+  actionBusy: Record<string, true>;
+  actionNotes: Record<string, { kind: "ok" | "error"; text: string }>;
   onReply: (text: string) => void;
   controls: boolean;
   editing: { id: string; text: string } | null;
@@ -844,9 +967,31 @@ function TurnView(p: TurnProps) {
             ))}
           </div>
         ) : (
-          <button key={i} type="button" className="thcb-chip" onClick={() => p.onAction(a)} data-testid="chatbot-action">
-            {a.label ?? (a.type === "navigate" ? `→ ${a.to}` : a.command)}
-          </button>
+          <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+            <button
+              type="button"
+              className="thcb-chip"
+              onClick={() => p.onAction(a, i)}
+              disabled={!!p.actionBusy[`${turn.id}:${i}`]}
+              aria-busy={!!p.actionBusy[`${turn.id}:${i}`]}
+              data-testid="chatbot-action"
+              data-run={a.type === "ui_command" ? (a.run ?? "client") : undefined}
+            >
+              {a.label ?? (a.type === "navigate" ? `→ ${a.to}` : a.command)}
+              {a.type === "ui_command" && a.confirm ? " …" : ""}
+            </button>
+            {p.actionNotes[`${turn.id}:${i}`] && (
+              <span
+                role={p.actionNotes[`${turn.id}:${i}`].kind === "error" ? "alert" : "status"}
+                data-testid="chatbot-action-result"
+                data-kind={p.actionNotes[`${turn.id}:${i}`].kind}
+                className={p.actionNotes[`${turn.id}:${i}`].kind === "error" ? "thcb-error" : undefined}
+                style={{ fontSize: 12 }}
+              >
+                {p.actionNotes[`${turn.id}:${i}`].text}
+              </span>
+            )}
+          </div>
         ),
       )}
     </div>

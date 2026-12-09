@@ -287,8 +287,44 @@ export interface AttachmentReading {
  */
 export type ChatAction =
   | { type: "navigate"; to: string; external?: boolean; label?: string }
-  | { type: "ui_command"; command: string; params?: Record<string, unknown>; label?: string }
+  /**
+   * A host operation. For projects that declare tools (2.8), `run` says where it runs ("client": the host page's
+   * registered command; "server": the chatbot server calls the project's endpoint) and `confirm` asks the user to
+   * confirm the exact parameters first.
+   */
+  | { type: "ui_command"; command: string; params?: Record<string, unknown>; label?: string; run?: "client" | "server"; confirm?: boolean }
   | { type: "suggest_replies"; replies: string[] };
+
+/** GET /v1/projects/:id/app (2.8): the pages and tools of the host application that THIS user may use. */
+export interface AppInfo {
+  menu: { id: string; label: string; path: string; description?: string }[];
+  tools: {
+    name: string;
+    label: string;
+    description: string;
+    run: "client" | "server";
+    confirm: boolean;
+    params: Record<string, { type: "string" | "number" | "integer" | "boolean"; description?: string; required?: boolean; enum?: (string | number)[] }>;
+  }[];
+}
+
+/** POST …/messages/:mid/actions/:index/check (2.8): the action as it may be run now, re-checked for this user. */
+export interface ActionCheck {
+  allowed: true;
+  action: ChatAction;
+  /** For server tools: an earlier run of this action (each runs at most once). */
+  run?: ActionRunResult;
+}
+
+/** POST …/messages/:mid/actions/:index/run (2.8): the outcome of a server tool. */
+export interface ActionRunResult {
+  status: "done" | "failed";
+  /** Short text from the project's endpoint (shown as text, never as HTML). */
+  message?: string;
+  error?: { code: string; message: string };
+  /** True when this action had already run: the earlier outcome is returned and nothing ran again. */
+  alreadyRun?: boolean;
+}
 
 export interface ChatRequest {
   /** Omit to start a new conversation; the server returns its id in the `start` event. */
@@ -523,7 +559,10 @@ export function sanitizeAction(input: unknown): ChatAction | null {
   }
   if (a.type === "ui_command" && typeof a.command === "string" && SAFE_UI_COMMAND.test(a.command)) {
     const params = a.params && typeof a.params === "object" ? (a.params as Record<string, unknown>) : undefined;
-    return { type: "ui_command", command: a.command, params, label: typeof a.label === "string" ? a.label : undefined };
+    const out: ChatAction = { type: "ui_command", command: a.command, params, label: typeof a.label === "string" ? a.label : undefined };
+    if (a.run === "client" || a.run === "server") out.run = a.run;
+    if (a.confirm === true) out.confirm = true;
+    return out;
   }
   if (a.type === "suggest_replies" && Array.isArray(a.replies)) {
     const replies = a.replies.filter((r): r is string => typeof r === "string").slice(0, 6);

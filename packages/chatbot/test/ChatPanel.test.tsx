@@ -43,6 +43,14 @@ function gatedProvider() {
         yield { type: "text", delta: "from the backup" };
         return;
       }
+      if (input.query.includes("[desk]")) {
+        // proposals for the "desk" project, which declares its pages and tools (2.8): the server drops the last two
+        yield { type: "action", action: { type: "navigate", to: "/reports" } };
+        yield { type: "action", action: { type: "ui_command", command: "open_settings", params: { tab: "privacy" } } };
+        yield { type: "action", action: { type: "navigate", to: "/admin", label: "Admin" } };
+        yield { type: "action", action: { type: "ui_command", command: "not_registered", label: "Unknown tool" } };
+        return;
+      }
       if (input.query.includes("[actions]")) {
         yield { type: "action", action: { type: "navigate", to: "/reports", label: "Open reports" } };
         yield { type: "action", action: { type: "ui_command", command: "open_settings", label: "Settings" } };
@@ -64,7 +72,20 @@ const g = gatedProvider();
 
 beforeAll(async () => {
   const t = await testApp({
-    projects: [projectConfig({ greeting: { en: "Hello from the demo" }, rag: { kind: "none" }, rateLimitPerMinute: 10_000 })] /* every test shares one IP */,
+    projects: [
+      projectConfig({ greeting: { en: "Hello from the demo" }, rag: { kind: "none" }, rateLimitPerMinute: 10_000 }) /* every test shares one IP */,
+      projectConfig({
+        id: "desk",
+        name: "Desk",
+        greeting: { en: "Hello from the desk" },
+        rag: { kind: "none" },
+        rateLimitPerMinute: 10_000,
+        app: {
+          menu: [{ id: "reports", label: "Reports", path: "/reports" }],
+          tools: [{ name: "open_settings", label: "Open settings", description: "Open the settings panel.", run: "client", confirm: true, params: { tab: { type: "string", enum: ["general", "privacy"] } } }],
+        },
+      }),
+    ],
     providerFor: () => g.provider,
     queue: { tickMs: 20 },
   });
@@ -277,8 +298,11 @@ describe("ChatPanel with the server queue", () => {
     fireEvent.click(nav);
     fireEvent.click(settings);
     fireEvent.click(unknown); // no handler registered: nothing happens
-    expect(navigated).toEqual(["/reports"]);
-    expect(tools).toEqual(["open_settings"]);
+    // 2.8: each click is re-checked by the server first, so the handlers run a moment later
+    await waitFor(() => expect(navigated).toEqual(["/reports"]));
+    await waitFor(() => expect(tools).toEqual(["open_settings"]));
+    await sleep(200);
+    expect([navigated, tools]).toEqual([["/reports"], ["open_settings"]]); // nothing else ran
   });
 
   it("an answer from a backup model says so; a normal answer does not", async () => {
@@ -289,6 +313,35 @@ describe("ChatPanel with the server queue", () => {
     await type("[actions] again");
     await waitFor(() => expect(screen.getAllByTestId("chatbot-action").length).toBeGreaterThan(0), { timeout: 4000 });
     expect(screen.getAllByTestId("chatbot-answered-by-backup")).toHaveLength(1);
+  });
+
+  it("with a declared application, only allowed actions appear, and a confirmed tool shows its exact details first", async () => {
+    const tools: unknown[] = [];
+    const navigated: string[] = [];
+    render(
+      panel(freshUser(), {
+        projectId: "desk",
+        onAction: (a: { type: string; to?: string }) => (a.type === "navigate" ? (navigated.push(a.to!), true) : false),
+        commands: { open_settings: (params: unknown) => void tools.push(params) },
+      }),
+    );
+    await screen.findByText("Hello from the desk");
+    await type("[desk] show me");
+    // /admin and the unregistered tool were dropped by the server; labels come from the registry
+    await waitFor(() => expect(screen.getAllByTestId("chatbot-action").map((b) => b.textContent)).toEqual(["Reports", "Open settings …"]), { timeout: 4000 });
+    const [, settings] = screen.getAllByTestId("chatbot-action");
+    fireEvent.click(settings);
+    const dialog = await screen.findByTestId("chatbot-action-confirm");
+    expect(within(dialog).getByTestId("chatbot-action-params").textContent).toBe("tabprivacy");
+    expect(tools).toEqual([]); // nothing runs before confirmation
+    fireEvent.click(within(dialog).getByTestId("chatbot-action-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("chatbot-action-confirm")).toBeNull());
+    expect(tools).toEqual([]);
+    fireEvent.click(settings);
+    fireEvent.click(within(await screen.findByTestId("chatbot-action-confirm")).getByTestId("chatbot-action-confirm-run"));
+    await waitFor(() => expect(tools).toEqual([{ tab: "privacy" }]));
+    fireEvent.click(screen.getAllByTestId("chatbot-action")[0]);
+    await waitFor(() => expect(navigated).toEqual(["/reports"]));
   });
 
   it("switching account drops the old account's late events (no cross-account text)", async () => {

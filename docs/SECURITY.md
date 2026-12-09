@@ -133,8 +133,8 @@ already sent to a screen is recalled.
 
 ## 4. Upstream delegation contract (HTTP RAG and HTTP provider)
 
-When a verified project uses `rag.kind = "http"` or `provider.kind = "http"`, the upstream must learn who is asking
-without receiving the user's own credential.
+When a verified project uses `rag.kind = "http"` or `provider.kind = "http"`, or declares a server tool (2.8,
+[ACTIONS.md](ACTIONS.md)), the upstream must learn who is asking without receiving the user's own credential.
 
 - The browser's token is **never forwarded**.
 - With `identity.mode = "signed-assertion"`, the server signs a short-lived JWT for each call:
@@ -142,8 +142,8 @@ without receiving the user's own credential.
     `PS256`);
   - `aud` = the configured upstream audience, so it is useless at any other service;
   - `iss` = `triple-h-chatbot` (configurable);
-  - claims `sub`, `tenant`, `project`, `roles`, `groups`, `method`, `purpose` (`search`, `access-check` or
-    `chat`), `iat`, `exp` (60 s by default) and `jti`.
+  - claims `sub`, `tenant`, `project`, `roles`, `groups`, `method`, `purpose` (`search`, `access-check`,
+    `chat` or `tool`), `iat`, `exp` (60 s by default) and `jti`.
 - The upstream must:
   1. verify the signature with the server's public key, plus the algorithm, `iss`, `aud` and `exp`;
   2. apply **its own** permissions for that subject **before** ranking;
@@ -152,7 +152,11 @@ without receiving the user's own credential.
   - an upstream refusal (401/403) and an outage both stop the turn with `503 knowledge_unavailable`;
   - the reason is logged, never any document text;
   - there is no fallback to project-wide search or to answering without knowledge.
-- `identity.mode = "none"` must be written explicitly, and only for upstreams that hold no per-user data.
+- `identity.mode = "none"` must be written explicitly, and only for upstreams that hold no per-user data. Server
+  tools always require `signed-assertion`.
+- A server tool's endpoint must apply its own permissions too: the chatbot decides what is **offered**, the
+  application decides what is **allowed**. A refusal (401/403) is shown to the user as `tool_refused`; nothing is
+  retried.
 
 Examples:
 - [examples/fastapi-adapter/main.py](../examples/fastapi-adapter/main.py) is a working FastAPI upstream that

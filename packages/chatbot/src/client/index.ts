@@ -9,6 +9,9 @@ import {
   SSEParser,
   USER_HEADER,
   sanitizeAction,
+  type ActionCheck,
+  type ActionRunResult,
+  type AppInfo,
   type AttachmentRef,
   type ChatAction,
   type ChatRequest,
@@ -442,6 +445,29 @@ export class ChatClient {
   /** The caller's own token use today (UTC) and the daily budget that applies, if any (2.7). */
   myUsage(): Promise<UsageReport> {
     return this.json(this.projectPath("/me/usage"));
+  }
+
+  /** The host application's pages and tools that this user may use (2.8; empty lists for projects without `app`). */
+  appInfo(language: "en" | "ko" = "en"): Promise<AppInfo> {
+    return this.json(this.projectPath(`/app?lang=${language}`));
+  }
+
+  /**
+   * Re-check an offered action for this user now (2.8). Resolves with the action as it may run (labels and validated
+   * parameters from the server); rejects with ChatbotError 403 `action_not_allowed` when it is no longer allowed.
+   */
+  checkAction(conversationId: string, messageId: string, index: number, language: "en" | "ko" = "en"): Promise<ActionCheck> {
+    return this.json(this.actionPath(conversationId, messageId, index, "check", language), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  }
+
+  /** Run a SERVER tool once (2.8). `confirmed` must be true for tools that ask for confirmation. Never repeats a run. */
+  runAction(conversationId: string, messageId: string, index: number, opts: { confirmed?: boolean } = {}): Promise<ActionRunResult> {
+    return this.json(this.actionPath(conversationId, messageId, index, "run"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: opts.confirmed === true }) });
+  }
+
+  private actionPath(conversationId: string, messageId: string, index: number, op: "check" | "run", language: "en" | "ko" = "en"): string {
+    const e = encodeURIComponent;
+    return this.projectPath(`/conversations/${e(conversationId)}/messages/${e(messageId)}/actions/${index}/${op}${op === "check" ? `?lang=${language}` : ""}`);
   }
 
   /** Knowledge the caller may read (built-in store). */
