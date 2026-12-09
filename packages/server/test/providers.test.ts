@@ -29,7 +29,8 @@ import { utcDay } from "../src/chat-service.js";
 import { createMemoryStorage } from "../src/storage/memory.js";
 import { createPostgresStorage } from "../src/storage/postgres.js";
 import type { Storage, UsageEntry } from "../src/storage/types.js";
-import { estimateTokens } from "../src/context-budget.js";
+import { estimateTokens, estimateToolTokens, planContext } from "../src/context-budget.js";
+import { toolCalling } from "../src/app-registry.js";
 import { principal, project, streamChat, testApp } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -250,6 +251,43 @@ describe("provider chain", () => {
     expect(slow.calls()).toBe(1);
   });
 
+  it("sends tools only to models that can call them, and counts them when checking a context window (2.8.1)", async () => {
+    const seen: (unknown[] | undefined)[] = [];
+    const spy = (kind: string, fail: boolean): ChatProvider => ({
+      kind,
+      async *stream(i) {
+        seen.push(i.tools);
+        if (fail) throw new ProviderError("down", "upstream_unavailable", true);
+        yield { type: "text", delta: "ok" };
+      },
+    });
+    const chain = new ProviderChain([entry(spy("a", true)), entry(spy("b", false), { tools: false })], policy());
+    await collect(chain.stream(input({ tools: TICKET_TOOLS }), signal()));
+    expect(seen).toEqual([TICKET_TOOLS, undefined]);
+    // a window that fits the text but not the text plus the tool definitions
+    const text = input().messages.reduce((n, m) => n + estimateTokens(m.content), 0);
+    const tight = new ProviderChain([entry(spy("c", false), { contextWindow: text + estimateToolTokens(TICKET_TOOLS) - 1 }), entry(spy("d", false))], policy());
+    expect(routeOf(await collect(tight.stream(input({ tools: TICKET_TOOLS }), signal())))?.skipped).toEqual([{ index: 0, reason: "context_too_small" }]);
+  });
+
+  it("the context budget includes tool definitions (2.8.1)", () => {
+    const limits = { contextWindow: 2_000, answerTokens: 500, evidenceTokens: 1_000 };
+    const without = planContext({ fixed: ["system", "question"], evidence: [], attachments: [], history: [] }, limits);
+    const withTools = planContext({ fixed: ["system", "question"], tools: TICKET_TOOLS, evidence: [], attachments: [], history: [] }, limits);
+    expect(withTools.report.tools).toEqual({ count: 2, tokens: estimateToolTokens(TICKET_TOOLS) });
+    expect(withTools.report.totalTokens - without.report.totalTokens).toBe(estimateToolTokens(TICKET_TOOLS));
+    // tools that alone exceed the room refuse the call instead of being cut silently
+    expect(() => planContext({ fixed: ["q"], tools: Array.from({ length: 200 }, () => TICKET_TOOLS[1]), evidence: [], attachments: [], history: [] }, limits)).toThrow(/do not fit/);
+  });
+
+  it("says whether the project's models can call tools: all, some or none (2.8.1)", () => {
+    const p = (over: Partial<ProjectConfig>) => project({ ...over });
+    expect(toolCalling(p({ provider: { kind: "mock" } }))).toBe("all");
+    expect(toolCalling(p({ provider: { kind: "mock" }, fallbacks: [{ kind: "ollama", model: "tiny", tools: false }] }))).toBe("some");
+    expect(toolCalling(p({ provider: { kind: "ollama", model: "tiny", tools: false } }))).toBe("none");
+    expect(() => new ProjectRegistry([p({ provider: { kind: "http", url: "http://127.0.0.1:9/x", format: "json", tools: true } as ProviderConfig })])).toThrow(/cannot receive tools/);
+  });
+
   it("passes the provider's output limit to the adapter", async () => {
     const seen: (number | undefined)[] = [];
     const p: ChatProvider = {
@@ -352,6 +390,10 @@ async function fakeServer(reply: (seen: Seen) => { status?: number; events?: str
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { base, seen, close: () => new Promise((r) => server.close(r)) };
 }
+const TICKET_TOOLS = [
+  { name: "open_page", description: "Open a page.", parameters: { type: "object" as const, properties: { page: { type: "string", enum: ["reports"] } }, required: ["page"], additionalProperties: false as const } },
+  { name: "create_ticket", description: "Create a ticket.", parameters: { type: "object" as const, properties: { title: { type: "string", maxLength: 200 } }, required: ["title"], additionalProperties: false as const } },
+];
 const sse = (event: string | null, data: unknown) => `${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(data)}\n\n`;
 
 describe("Anthropic adapter [fake server]", () => {
@@ -412,6 +454,48 @@ describe("Anthropic adapter [fake server]", () => {
     }
   });
 
+  it("sends tools in Anthropic's format and joins streamed tool input; malformed input is dropped (2.8.1)", async () => {
+    const srv = await fakeServer(() => ({
+      events: [
+        sse("message_start", { type: "message_start", message: { usage: { input_tokens: 40 } } }),
+        sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+        sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Sure." } }),
+        sse("content_block_stop", { type: "content_block_stop", index: 0 }),
+        sse("content_block_start", { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "create_ticket", input: {} } }),
+        sse("content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"title": "Prin' } }),
+        sse("content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: 'ter jam"}' } }),
+        sse("content_block_stop", { type: "content_block_stop", index: 1 }),
+        sse("content_block_start", { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "toolu_2", name: "create_ticket", input: {} } }),
+        sse("content_block_delta", { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '{"title": ' } }),
+        sse("content_block_stop", { type: "content_block_stop", index: 2 }),
+        sse("content_block_start", { type: "content_block_start", index: 3, content_block: { type: "tool_use", id: "toolu_3", name: "open_page", input: {} } }),
+        sse("content_block_delta", { type: "content_block_delta", index: 3, delta: { type: "input_json_delta", partial_json: '["reports"]' } }),
+        sse("content_block_stop", { type: "content_block_stop", index: 3 }),
+        sse("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 30 } }),
+        sse("message_stop", { type: "message_stop" }),
+      ],
+    }));
+    try {
+      const out = await collect(new AnthropicProvider("claude-test", "env:FAKE_ANTHROPIC_KEY", srv.base).stream(input({ tools: TICKET_TOOLS }), signal()));
+      expect(textOf(out)).toBe("Sure.");
+      // one well-formed call; the cut-off JSON and the non-object arguments are dropped
+      expect(out.filter((c) => c.type === "tool_call")).toEqual([{ type: "tool_call", name: "create_ticket", arguments: { title: "Printer jam" } }]);
+      expect(srv.seen[0].body.tools).toEqual(TICKET_TOOLS.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })));
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("sends no tools field when the project declares none", async () => {
+    const srv = await fakeServer(() => ({ events: [sse("message_stop", { type: "message_stop" })] }));
+    try {
+      await collect(new AnthropicProvider("m", "env:FAKE_ANTHROPIC_KEY", srv.base).stream(input(), signal()));
+      expect(srv.seen[0].body).not.toHaveProperty("tools");
+    } finally {
+      await srv.close();
+    }
+  });
+
   it("refuses to call out without a key", async () => {
     await expect(collect(new AnthropicProvider("m", "env:FAKE_KEY_THAT_IS_NOT_SET", "http://127.0.0.1:9").stream(input(), signal()))).rejects.toMatchObject({ code: "provider_not_configured" });
   });
@@ -455,6 +539,23 @@ describe("Gemini adapter [fake server]", () => {
         ],
         generationConfig: { maxOutputTokens: 64 },
       });
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("sends tools as function declarations with JSON Schema and reads functionCall parts (2.8.1)", async () => {
+    const srv = await fakeServer(() => ({
+      events: [
+        sse(null, { candidates: [{ content: { role: "model", parts: [{ text: "Opening it." }, { functionCall: { name: "open_page", args: { page: "reports" } } }] } }] }),
+        sse(null, { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "create_ticket", args: "not an object" } }] }, finishReason: "STOP" }] }),
+      ],
+    }));
+    try {
+      const out = await collect(new GeminiProvider("gemini-test", "env:FAKE_GEMINI_KEY", srv.base).stream(input({ tools: TICKET_TOOLS }), signal()));
+      expect(textOf(out)).toBe("Opening it.");
+      expect(out.filter((c) => c.type === "tool_call")).toEqual([{ type: "tool_call", name: "open_page", arguments: { page: "reports" } }]);
+      expect(srv.seen[0].body.tools).toEqual([{ functionDeclarations: TICKET_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }]);
     } finally {
       await srv.close();
     }
@@ -556,8 +657,8 @@ describe.each(STORES)("providers through the API (%s store)", (_kind, makeStorag
         async () => (await app.inject({ url: `/v1/projects/${pid}/me/usage`, headers: H("alice") })).json(),
         (u) => u.user.requests === 1,
       );
-      expect(usage).toEqual({ day: utcDay(), user: { requests: 1, inputTokens: 40, outputTokens: 10 }, budget: { dailyTokensPerUser: 1_000, remainingForUser: 950 } });
-      expect((await app.inject({ url: `/v1/projects/${pid}/me/usage`, headers: H("bob") })).json().user).toEqual({ requests: 0, inputTokens: 0, outputTokens: 0 });
+      expect(usage).toEqual({ day: utcDay(), user: { requests: 1, inputTokens: 40, outputTokens: 10, audioSeconds: 0 }, budget: { dailyTokensPerUser: 1_000, remainingForUser: 950 } });
+      expect((await app.inject({ url: `/v1/projects/${pid}/me/usage`, headers: H("bob") })).json().user).toEqual({ requests: 0, inputTokens: 0, outputTokens: 0, audioSeconds: 0 });
 
       // alice reaches the budget (recorded directly, as if earlier calls had used it)
       await storage.usage.add({ tenantId: "demo", projectId: pid, subject: "demo:alice", day: utcDay(), provider: "ollama", model: "main", inputTokens: 900, outputTokens: 100, estimated: false });
@@ -592,7 +693,7 @@ describe.each(STORES)("providers through the API (%s store)", (_kind, makeStorag
       expect(written).toHaveLength(1);
       expect(written[0]).toMatchObject({ estimated: true, provider: "ollama", model: "silent", outputTokens: estimateTokens(ANSWER) });
       expect(written[0].inputTokens).toBeGreaterThan(estimateTokens("When is the beta launch?")); // the whole prompt, system text included
-      expect(t).toEqual({ requests: 1, inputTokens: written[0].inputTokens, outputTokens: estimateTokens(ANSWER) });
+      expect(t).toEqual({ requests: 1, inputTokens: written[0].inputTokens, outputTokens: estimateTokens(ANSWER), audioMs: 0 });
     } finally {
       await app.close();
     }
@@ -608,8 +709,8 @@ describe.each(STORES)("providers through the API (%s store)", (_kind, makeStorag
     await storage.usage.add({ ...base, subject: "u2", inputTokens: 100, outputTokens: 0, provider: "gemini" });
     await storage.usage.add({ ...base, tenantId: "t2", subject: "u1", inputTokens: 999, outputTokens: 999 });
     await storage.usage.add({ ...base, day: "2000-01-01", subject: "u1", inputTokens: 999, outputTokens: 999 });
-    expect(await storage.usage.totals({ tenantId: "t1", projectId: pid, day, subject: "u1" })).toEqual({ requests: 2, inputTokens: 11, outputTokens: 6 });
-    expect(await storage.usage.totals({ tenantId: "t1", projectId: pid, day })).toEqual({ requests: 3, inputTokens: 111, outputTokens: 6 });
-    expect(await storage.usage.totals({ tenantId: "t1", projectId: `${pid}-other`, day })).toEqual({ requests: 0, inputTokens: 0, outputTokens: 0 });
+    expect(await storage.usage.totals({ tenantId: "t1", projectId: pid, day, subject: "u1" })).toEqual({ requests: 2, inputTokens: 11, outputTokens: 6, audioMs: 0 });
+    expect(await storage.usage.totals({ tenantId: "t1", projectId: pid, day })).toEqual({ requests: 3, inputTokens: 111, outputTokens: 6, audioMs: 0 });
+    expect(await storage.usage.totals({ tenantId: "t1", projectId: `${pid}-other`, day })).toEqual({ requests: 0, inputTokens: 0, outputTokens: 0, audioMs: 0 });
   });
 });

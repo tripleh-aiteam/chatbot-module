@@ -15,7 +15,7 @@
  *   aborted and counts as a retryable failure.
  * Cooldown state is per process (like the rate limiter); several instances keep their own.
  */
-import { estimateTokens } from "../context-budget.js";
+import { estimateTokens, estimateToolTokens } from "../context-budget.js";
 import { ProviderError, type ChatProvider, type ProviderChunk, type ProviderInput } from "./types.js";
 
 export interface ChainEntry {
@@ -23,6 +23,8 @@ export interface ChainEntry {
   location: "local" | "remote";
   contextWindow?: number;
   maxOutputTokens?: number;
+  /** Whether this model is sent tool definitions (2.8.1). Default true. */
+  tools?: boolean;
   firstTokenMs: number;
   idleMs: number;
 }
@@ -99,8 +101,9 @@ export class ProviderChain implements ChatProvider {
     return this.entries.map((e, i) => ({ kind: e.provider.kind, model: e.provider.model, failures: this.health[i].failures, coolingDownUntil: this.health[i].until }));
   }
 
-  private skipReason(i: number, input: ProviderInput, promptTokens: number): string | null {
+  private skipReason(i: number, input: ProviderInput, textTokens: number): string | null {
     const e = this.entries[i];
+    const promptTokens = textTokens + (e.tools === false ? 0 : estimateToolTokens(input.tools));
     // cooling down only matters when another provider can take the call; a lone provider is always tried
     const now = this.now();
     if (this.health[i].until > now && this.health.some((h, j) => j !== i && h.until <= now)) return "cooling_down";
@@ -138,7 +141,8 @@ export class ProviderChain implements ChatProvider {
         let sentText = false;
         let routed = false;
         try {
-          for await (const chunk of withDeadlines(e.provider, { ...input, maxOutputTokens: input.maxOutputTokens ?? e.maxOutputTokens }, signal, e.firstTokenMs, e.idleMs)) {
+          const call = { ...input, maxOutputTokens: input.maxOutputTokens ?? e.maxOutputTokens, tools: e.tools === false ? undefined : input.tools };
+          for await (const chunk of withDeadlines(e.provider, call, signal, e.firstTokenMs, e.idleMs)) {
             if (!routed && (chunk.type === "text" || chunk.type === "action" || chunk.type === "tool_call")) {
               routed = true;
               yield { type: "route", provider: e.provider.kind, model: e.provider.model, index: i, fallback: i > 0, skipped: [...skipped] };

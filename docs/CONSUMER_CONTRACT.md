@@ -118,6 +118,21 @@ as **buttons**; nothing runs until the user clicks.
 Where actions come from: the model provider (`http` backends can return them; see the FastAPI example) or the
 mock provider in development.
 
+## 6a. Voice (optional, 2.9)
+
+Voice is off unless the project configures `voice` **and** the host turns it on (`voice` prop, `mount({ voice })` or
+`data-voice="on"`). Details: [VOICE.md](VOICE.md).
+
+| The consumer supplies | Why |
+|---|---|
+| A secure page (https, or localhost during development) | Browsers give the microphone only to secure pages |
+| `allow="microphone"` on any iframe around the chat, and no `Permissions-Policy` blocking it | Otherwise recording is refused |
+| A transcription service decision: `mock` for development, or a Whisper-compatible service with `location` stated (and `allowRemote` for a remote one) | Recordings go only where the project says; under `localOnly` never to a remote service |
+| The service key as `env:` / `file:` on the server | Keys never reach the browser |
+| A speech decision: browser voices (may be online), local voices only, or off | Browser voices are not guaranteed to stay on the device |
+
+A headless consumer sends bytes with `client.transcribe(...)` and shows the text to its user before sending it.
+
 ## 7. Putting it on a page
 
 Install from the packed tarballs: [QUICKSTART.md](QUICKSTART.md). Verified outside the repository with fictional apps

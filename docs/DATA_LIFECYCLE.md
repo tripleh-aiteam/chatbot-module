@@ -205,6 +205,9 @@ their own; they go with the last conversation that links them.
 | Database and file **backups** | **No.** Backups keep what existed when they were taken. Use §7 when restoring. Expire backups by your own backup policy. |
 | **Model providers** (cloud or self-hosted) | **No.** Text sent to a provider while answering is governed by that provider's retention and your agreement with it. Stopping an answer does not recall what was already sent. |
 | Exported files | **No.** An export is a copy under the user's control. |
+| **Voice recordings** (2.9) | **Nothing to delete:** a recording is held in server memory for one request and never stored, logged or attached. |
+| **Transcripts before Send** (2.9) | **Not stored.** Once the user presses Send the text is an ordinary message, covered by everything above. |
+| **Transcription services** | **No.** Audio sent to a Whisper-compatible service is governed by that service's own retention. Cancelling does not recall what it already received. |
 
 ## 7. Restore without resurrection
 

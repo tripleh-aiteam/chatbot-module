@@ -35,6 +35,7 @@
         mode: "widget",
         title: "Help (embed)",
         primaryColor: "#7C3AED",
+        voice: true,
         onAction(action) {
           if (action.type === "navigate" && !action.external) {
             document.getElementById("host-route").textContent = action.to;

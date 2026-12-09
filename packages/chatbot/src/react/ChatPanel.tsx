@@ -7,6 +7,7 @@ import { Markdown } from "./markdown.js";
 import { TEXT, type ChatText } from "./strings.js";
 import { SCOPED_CSS, resolveTokens, tokenStyle, usePrefersDark, type ChatTheme } from "./theme.js";
 import { useChat, type ChatTurn, type UseChatOptions } from "./useChat.js";
+import { MicButton, ReadAloudButton, VoiceBar, useVoice, type VoiceOptions } from "./voice.js";
 
 export type { ChatTheme, ChatTokens } from "./theme.js";
 
@@ -59,6 +60,12 @@ export interface ChatPanelProps extends UseChatOptions {
    * through the host app); otherwise the browser downloads the file.
    */
   onExport?: (file: { filename: string; contentType: string; text: string }) => boolean | void;
+  /**
+   * Voice input and read-aloud (2.9), when the project offers them. Off unless set. A transcript is put in the message
+   * box for the user to check and send; it is never sent by itself. Needs a secure page (https or localhost); in an
+   * iframe the frame needs allow="microphone".
+   */
+  voice?: boolean | VoiceOptions;
   style?: CSSProperties;
   className?: string;
 }
@@ -90,6 +97,7 @@ export function ChatPanel(props: ChatPanelProps) {
     className,
     conversationControls = true,
     onExport,
+    voice: voiceOption,
     ...chatOptions
   } = props;
   const chat = useChat(chatOptions);
@@ -120,6 +128,22 @@ export function ChatPanel(props: ChatPanelProps) {
   const busy = (key: string, on: boolean) => setActionBusy((b) => { const n = { ...b }; if (on) n[key] = true; else delete n[key]; return n; });
   const [actionNotes, setActionNotes] = useState<Record<string, { kind: "ok" | "error"; text: string }>>({});
   const actionCancelRef = useRef<HTMLButtonElement>(null);
+  const voice = useVoice({
+    client: chat.client,
+    info: chat.project?.features.voice,
+    option: voiceOption,
+    language,
+    sessionKey: `${chatOptions.projectId}|${chatOptions.userId ?? ""}|${chat.conversationId ?? ""}`,
+    authRequired: chat.authRequired,
+    turns: chat.turns,
+    generating: chat.busy,
+    t,
+    // into the message box only: the user checks it and presses Send
+    onTranscript: (text) => {
+      setInput((cur) => (cur.trim() ? `${cur.trimEnd()} ${text}` : text));
+      inputRef.current?.focus();
+    },
+  });
 
   // a different conversation (New chat, a branch, deletion elsewhere) closes menus, dialogs and edits
   useEffect(() => {
@@ -602,6 +626,7 @@ export function ChatPanel(props: ChatPanelProps) {
                 onSendEdit={(text) => void branch("edit", turn.id, text)}
                 onRegenerate={() => void branch("regenerate", turn.id)}
                 branching={chat.branching}
+                readAloud={turn.role === "assistant" && turn.status !== "streaming" ? <ReadAloudButton v={voice} t={t} turn={turn} /> : null}
                 decision={decision?.id === turn.id ? decision : null}
                 onDecide={(choice) => decision && void branch(decision.kind, decision.id, decision.text, choice)}
               />
@@ -752,6 +777,7 @@ export function ChatPanel(props: ChatPanelProps) {
             </div>
           )}
 
+          <VoiceBar v={voice} t={t} />
           <form onSubmit={submit} style={{ display: "flex", gap: 8, padding: 10, borderTop: "1px solid var(--thcb-border)" }}>
             {chat.project?.features.attachments && (
               <>
@@ -761,6 +787,7 @@ export function ChatPanel(props: ChatPanelProps) {
                 </button>
               </>
             )}
+            <MicButton v={voice} t={t} />
             <textarea
               ref={inputRef}
               data-testid="chatbot-input"
@@ -839,6 +866,8 @@ interface TurnProps {
   branching: boolean;
   decision: { kind: "edit" | "regenerate"; pending: number } | null;
   onDecide: (choice: "keep" | "cancel") => void;
+  /** Read aloud / Stop speaking (2.9), when voice is on. */
+  readAloud?: ReactNode;
 }
 
 function TurnView(p: TurnProps) {
@@ -939,6 +968,7 @@ function TurnView(p: TurnProps) {
       {!p.editing && settled && (
         <div className="thcb-msg-tools">
           {!mine && turn.text && <CopyButton text={turn.text} label={t.copyAnswer} t={t} testId="chatbot-copy-answer" />}
+          {!mine && p.readAloud}
           {mine && p.controls && turn.status === "complete" && (
             <button type="button" className="thcb-btn" data-testid="chatbot-edit-message" onClick={p.onStartEdit} title={t.editHint}>
               {t.editMessage}

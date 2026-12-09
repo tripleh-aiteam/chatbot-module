@@ -40,6 +40,12 @@ export class MemoryConversationStore implements ConversationStore {
     if (run) Object.assign(run, outcome, { finishedAt: new Date().toISOString() });
   }
 
+  /** Runs of these messages (2.8.1, for exports). */
+  actionRunsSync(messageIds: string[]): ActionRun[] {
+    const ids = new Set(messageIds);
+    return [...this.actionRuns.values()].filter((r) => ids.has(r.messageId)).map((r) => ({ ...r }));
+  }
+
   async getActionRun(messageId: string, index: number): Promise<ActionRun | null> {
     const run = this.actionRuns.get(`${messageId}:${index}`);
     return run ? { ...run } : null;
@@ -376,10 +382,11 @@ export class MemoryUsageStore implements UsageStore {
   }
 
   async totals(q: { tenantId: string; projectId: string; day: string; subject?: string }): Promise<UsageTotals> {
-    const out = { requests: 0, inputTokens: 0, outputTokens: 0 };
+    const out = { requests: 0, inputTokens: 0, outputTokens: 0, audioMs: 0 };
     for (const r of this.rows) {
       if (r.tenantId !== q.tenantId || r.projectId !== q.projectId || r.day !== q.day || (q.subject !== undefined && r.subject !== q.subject)) continue;
-      out.requests++;
+      if (!r.provider.startsWith("transcription:")) out.requests++;
+      out.audioMs += r.audioMs ?? 0;
       out.inputTokens += r.inputTokens;
       out.outputTokens += r.outputTokens;
     }

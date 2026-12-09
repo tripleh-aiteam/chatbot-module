@@ -32,6 +32,8 @@ test.describe(`${label} app (installed @triple-h/chatbot/react)`, () => {
     await expect(panel.getByTestId("chatbot-panel")).toBeVisible();
     await expect(panel.getByText("Panel (custom theme)")).toBeVisible();
     await expect(panel.getByText("Hello from the external demo.")).toBeVisible(); // project greeting from the installed server
+    // the project offers voice but this host did not turn it on: no microphone button (2.9)
+    await expect(panel.getByTestId("chatbot-mic")).toHaveCount(0);
 
     // custom theme applied: primary colour, radius and font
     const send = panel.getByTestId("chatbot-send");
@@ -142,6 +144,8 @@ test.describe("plain HTML page (distributed embed artifact)", () => {
     await launcher.click();
     const panel = page.getByTestId("chatbot-panel");
     await expect(panel).toBeVisible();
+    // this host turned voice on (voice: true) and the project offers it: the microphone button is inside the Shadow DOM (2.9)
+    await expect(panel.getByTestId("chatbot-mic")).toBeVisible();
 
     const input = panel.getByTestId("chatbot-input");
     // host rules ("input { font-size: 40px !important; color: magenta !important }", body font and uppercase)

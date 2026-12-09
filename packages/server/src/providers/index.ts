@@ -1,3 +1,4 @@
+import { providerSupportsTools } from "../app-registry.js";
 import { providerLocation, type ProjectConfig, type ProviderConfig } from "../projects.js";
 import { AnthropicProvider } from "./anthropic.js";
 import { DEFAULT_POLICY, ProviderChain } from "./chain.js";
@@ -42,6 +43,7 @@ export function createProviderChain(project: ProjectConfig, build: (c: ProviderC
       location: providerLocation(c),
       contextWindow: c.contextWindow,
       maxOutputTokens: c.maxOutputTokens,
+      tools: providerSupportsTools(c),
       firstTokenMs: c.timeouts?.firstTokenMs ?? 120_000,
       idleMs: c.timeouts?.idleMs ?? 60_000,
     })),

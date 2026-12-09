@@ -183,7 +183,7 @@ describe("example adapter configuration", () => {
       expect(() => ProjectRegistry.fromFile(file)).toThrow(/CHATBOT_REVIEW_UPSTREAM_TOOLS_URL is not set/);
       process.env.CHATBOT_REVIEW_UPSTREAM_TOOLS_URL = "http://127.0.0.1:1/tools";
       const registry = ProjectRegistry.fromFile(file);
-      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget", "review-actions"]);
+      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter", "review-lifecycle", "review-messages", "review-rag", "review-files", "review-providers", "review-budget", "review-actions", "review-voice"]);
       expect(registry.get("review-lifecycle")!.devLifecycleControls).toBe(true); // development-only, refused in production
       const mock = registry.get("review-queue")!.provider;
       expect(mock.kind === "mock" && mock.faults).toBe(true); // development-only fault injection, refused in production

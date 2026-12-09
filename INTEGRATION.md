@@ -175,6 +175,29 @@ view.close(); // only stops watching; the server keeps answering
 - add it as a workspace or `file:` dependency on `…/chatbot-module/packages/chatbot` and run its build; or
 - run `npm pack -w @triple-h/chatbot` and install the `.tgz` it produces.
 
+### Voice (optional, 2.9)
+
+1. **The project offers it:**
+
+```json
+"voice": { "transcription": { "kind": "whisper-http", "url": "env:STT_URL", "model": "base", "location": "local" } }
+```
+
+   - Use `{ "kind": "mock" }` while developing.
+   - A remote service also needs `"allowRemote": true`, and is refused under `providerPolicy.localOnly`.
+
+2. **The host turns it on:**
+   - React: `<ChatPanel voice />`;
+   - embed: `mount({ …, voice: true })` or `data-voice="on"`;
+   - headless: `client.transcribe(bytes, { contentType: "audio/webm", language: "ko" })`, then show the text before
+     sending it.
+
+3. **The page must be secure:** https, or localhost during development. A surrounding iframe needs
+   `allow="microphone"`.
+
+Transcripts are never sent automatically. Read-aloud uses the browser's voices, which are not guaranteed to work
+offline. Details: [docs/VOICE.md](docs/VOICE.md).
+
 ## Users and sign-in
 
 - **Verified projects.** The client calls `getToken` before each request and sends `Authorization: Bearer …`.

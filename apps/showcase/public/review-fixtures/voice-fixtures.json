@@ -1,0 +1,9 @@
+{
+  "$comment": "Voice fixtures (2.9). The WAV files were spoken by the operating system's speech voices (Windows: Microsoft Zira for English, Microsoft Heami for Korean), 16 kHz mono PCM. The *.recorded.* files are the same audio recorded by Chrome's MediaRecorder from a SIMULATED microphone (scripts/record-voice-fixtures.mjs). No real person's voice. Quality is scored with the rubric in docs/VOICE.md, never by exact punctuation.",
+  "fixtures": [
+    { "file": "voice-en.wav", "language": "en", "text": "Please open the monthly sales report for March.", "voice": "Microsoft Zira Desktop (en-US)" },
+    { "file": "voice-ko.wav", "language": "ko", "text": "삼월 월간 판매 보고서를 열어 주세요.", "voice": "Microsoft Heami Desktop (ko-KR)" },
+    { "file": "voice-en.recorded.webm", "language": "en", "text": "Please open the monthly sales report for March.", "recordedFrom": "voice-en.wav" },
+    { "file": "voice-ko.recorded.webm", "language": "ko", "text": "삼월 월간 판매 보고서를 열어 주세요.", "recordedFrom": "voice-ko.wav" }
+  ]
+}

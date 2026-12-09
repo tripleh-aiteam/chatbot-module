@@ -13,7 +13,7 @@ Not published to a registry yet. Install both packed tarballs together (the serv
 for the shared protocol):
 
 ```sh
-npm install ./triple-h-chatbot-server-2.8.0.tgz ./triple-h-chatbot-2.8.0.tgz
+npm install ./triple-h-chatbot-server-2.9.0.tgz ./triple-h-chatbot-2.9.0.tgz
 ```
 
 Requires Node ≥ 20.11 and PostgreSQL with the `vector` extension (pgvector), for example `pgvector/pgvector:pg16`.

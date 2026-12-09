@@ -9,7 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import type { Conversation, QueueItem, QueueSnapshot } from "@triple-h/chatbot/protocol";
-import type { Owner, StoredMessage } from "../storage/types.js";
+import type { ActionRun, Owner, StoredMessage } from "../storage/types.js";
 
 export type DeletionReason = "user" | "retention" | "operator" | "reapplied";
 
@@ -101,6 +101,8 @@ export interface ExportData {
   /** Every queue item of the conversation (pending, removed, failed, answered), oldest first. */
   items: QueueItem[];
   queue: Pick<QueueSnapshot, "state" | "pauseReason">;
+  /** Server-tool runs of this conversation's messages (2.8.1), for the export's inert outcome records. */
+  actionRuns: ActionRun[];
 }
 
 export interface LifecycleStore {

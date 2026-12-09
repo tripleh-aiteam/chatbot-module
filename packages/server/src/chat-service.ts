@@ -14,7 +14,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { readerOf } from "./auth/permissions.js";
 import type { Principal } from "./auth/types.js";
 import { WITHHELD_ANSWER } from "./history.js";
-import { actionFromToolCall, appPromptBlock, authorizeAction, toolSpecs } from "./app-registry.js";
+import { actionFromToolCall, appPromptBlock, authorizeAction, toolCalling, toolSpecs, type ToolSpec } from "./app-registry.js";
 import { ContextTooLargeError, DEFAULT_ANSWER_TOKENS, DEFAULT_CONTEXT_WINDOW, DEFAULT_EVIDENCE_TOKENS, estimateTokens, planContext, type BudgetReport } from "./context-budget.js";
 import type { ProjectConfig, ProviderConfig } from "./projects.js";
 import { createProvider, createProviderChain, ProviderError, type ChatProvider, type PromptMessage } from "./providers/index.js";
@@ -84,6 +84,10 @@ export interface PreparedTurn {
   searched: boolean;
   dependsOn: string[];
   budget: BudgetReport;
+  /** The application block of the system prompt (2.8), counted in the budget (2.8.1). */
+  app: string | null;
+  /** Tool definitions sent to the model (2.8), counted in the budget (2.8.1). Undefined when none can be called. */
+  tools?: ToolSpec[];
 }
 
 const DEFAULT_SYSTEM = "You are a helpful assistant inside the {project} application.";
@@ -240,7 +244,7 @@ export class ChatService {
     let prepared: PreparedTurn;
     try {
       // Permissions are evaluated here, when the item starts (see docs/SECURITY.md, "Queued messages").
-      prepared = await this.prepare(project, principal, { message, useKnowledge: turn.useKnowledge, attachments: turn.attachments, earlier: turn.earlier }, signal);
+      prepared = await this.prepare(project, principal, { message, language, context: turn.context, useKnowledge: turn.useKnowledge, attachments: turn.attachments, earlier: turn.earlier }, signal);
     } catch (e) {
       if (signal.aborted) return { text: "", citations: [], actions: [], status: "interrupted", modelCalled: false, sourceRefs: [] };
       if (!(e instanceof ChatError)) throw e;
@@ -282,7 +286,7 @@ export class ChatService {
   async prepare(
     project: ProjectConfig,
     principal: Principal,
-    turn: { message: string; useKnowledge?: boolean; attachments: StoredAttachment[]; earlier: StoredMessage[] },
+    turn: { message: string; language?: Language; context?: Record<string, unknown>; useKnowledge?: boolean; attachments: StoredAttachment[]; earlier: StoredMessage[] },
     signal: AbortSignal,
   ): Promise<PreparedTurn> {
     const searched = project.rag.kind !== "none" && (turn.useKnowledge ?? true);
@@ -292,14 +296,18 @@ export class ChatService {
     const { history, dependsOn } = await this.modelHistory(project, principal, turn.earlier, signal);
     const readable = turn.attachments.filter((a) => a.extractedText).map((a) => ({ name: attachmentLabel(a), text: withPageMarks(a.extractedText!) }));
     const unreadableAttachments = turn.attachments.filter((a) => !a.extractedText).map((a) => a.name);
-    const system = systemText(project, "English", [], searched);
+    const system = systemText(project, turn.language === "ko" ? "Korean" : "English", [], searched);
+    // 2.8.1: the application block and the tool definitions are part of the request, so they are budgeted too
+    const app = appPromptBlock(project, principal, turn.context, turn.language ?? "en");
+    const tools = project.app && toolCalling(project) !== "none" ? toolSpecs(project, principal) : undefined;
     let plan;
     try {
       plan = planContext(
-        { fixed: [system, turn.message], evidence: found.map((e) => ({ ...e, text: evidenceBlock(e) })), attachments: readable, history },
+        { fixed: [system, ...(app ? [app] : []), turn.message], tools, evidence: found.map((e) => ({ ...e, text: evidenceBlock(e) })), attachments: readable, history },
         {
           contextWindow: project.context?.window ?? DEFAULT_CONTEXT_WINDOW,
-          answerTokens: project.context?.answerTokens ?? DEFAULT_ANSWER_TOKENS,
+          // the answer allowance is at least what the main model is allowed to write
+          answerTokens: Math.max(project.context?.answerTokens ?? DEFAULT_ANSWER_TOKENS, project.provider.maxOutputTokens ?? 0),
           evidenceTokens: project.context?.evidenceTokens ?? DEFAULT_EVIDENCE_TOKENS,
         },
       );
@@ -319,6 +327,8 @@ export class ChatService {
       searched,
       dependsOn,
       budget: plan.report,
+      app,
+      tools: tools?.length ? tools : undefined,
     };
   }
 
@@ -340,7 +350,7 @@ export class ChatService {
       sourceRefs: [],
     }));
     // the 1.x client sends its own history (the caller's own data); provenance "none" keeps it as given
-    const prepared = await this.prepare(project, principal, { message: text, attachments: [], earlier }, signal);
+    const prepared = await this.prepare(project, principal, { message: text, language, attachments: [], earlier }, signal);
     const refusal = await this.budgetRefusal(project, principal);
     if (refusal) throw refusal;
     const result = await this.generate(project, this.provider(project), principal, { conversationId: "", message: text, language, prepared }, (e) => {
@@ -366,7 +376,7 @@ export class ChatService {
       attachments: p.attachments,
       unreadableAttachments: p.unreadableAttachments,
       searched: p.searched,
-      app: appPromptBlock(project, principal, input.context, input.language),
+      app: p.app,
     });
     let text = "";
     const actions: ChatAction[] = [];
@@ -402,7 +412,7 @@ export class ChatService {
           citations: p.citations,
           context: input.context,
           carries: { evidence: p.evidence.length > 0, attachments: p.attachments.length > 0 },
-          tools: project.app ? toolSpecs(project, principal) : undefined,
+          tools: p.tools,
         },
         signal,
       )) {

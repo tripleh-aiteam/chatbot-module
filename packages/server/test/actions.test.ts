@@ -249,10 +249,10 @@ afterAll(async () => {
 });
 
 describe.each(STORES)("actions through the API (%s store)", (_kind, makeStorage) => {
-  async function setup(opts: { recording?: ReturnType<typeof recordingProvider> } = {}) {
+  async function setup(opts: { recording?: ReturnType<typeof recordingProvider>; over?: Partial<ProjectConfig> } = {}) {
     const pid = `desk-${randomUUID().slice(0, 8)}`;
     process.env.TEST_ACT_JWT_PUB = jwtKey.spki;
-    const p = secureProject("TEST_ACT_JWT_PUB", { id: pid, name: "Brightleaf Desk", app: { menu: MENU, tools: TOOLS() } });
+    const p = secureProject("TEST_ACT_JWT_PUB", { id: pid, name: "Brightleaf Desk", app: { menu: MENU, tools: TOOLS() }, ...opts.over });
     const storage = makeStorage();
     const { app } = await testApp({ projects: [p], storage, providerFor: opts.recording ? () => opts.recording!.provider : undefined });
     const tok = (user: keyof typeof USERS, over: { roles?: string[] } = {}) => signToken({ key: jwtKey, ...USERS[user], ...over, projects: [pid] });
@@ -298,6 +298,21 @@ describe.each(STORES)("actions through the API (%s store)", (_kind, makeStorage)
       expect(system).not.toContain("/admin");
       expect(system).not.toContain("purge_cache");
       expect(c.messages[0].content).toContain("/admin");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("a model that cannot call tools gets none, is told so, and the app info says so (2.8.1)", async () => {
+    const rec = recordingProvider([{ type: "text", delta: "Use the Reports page." }]);
+    const { app, ask, pid, tok } = await setup({ recording: rec, over: { provider: { kind: "mock", tools: false } } });
+    try {
+      await ask("alice", "open reports");
+      const [a] = rec.seen as any[];
+      expect(a.tools).toBeUndefined();
+      expect(a.messages[0].content).toContain("You cannot open pages or run tools in this chat");
+      const info = await app.inject({ url: `/v1/projects/${pid}/app`, headers: bearer(await tok("alice")) });
+      expect(info.json().toolCalling).toBe("none");
     } finally {
       await app.close();
     }
@@ -367,6 +382,40 @@ describe.each(STORES)("actions through the API (%s store)", (_kind, makeStorage)
     }
   });
 
+  it("an export records each tool's outcome as inert history: done, failed, unknown, or not run (2.8.1)", async () => {
+    const { app, ask, action, storage, tok, pid } = await setup();
+    try {
+      // one conversation: a done run, a failed run, an unrecorded end (claimed only), and a proposal never run
+      const done = await ask("alice", 'use tool create_ticket {"title":"Export me"}');
+      const cid = done.conversationId;
+      const more = async (m: string) => {
+        const r = await app.inject({ method: "POST", url: `/v1/projects/${pid}/chat`, payload: { message: m, conversationId: cid, useKnowledge: false }, headers: bearer(await tok("alice")) });
+        expect(r.statusCode, r.body).toBe(200);
+        return r.json() as { conversationId: string; message: { id: string } };
+      };
+      const failed = await more('use tool create_ticket {"title":"fail"}');
+      const lost = await more('use tool create_ticket {"title":"Lost"}');
+      const never = await more('use tool create_ticket {"title":"Never"}');
+      await action("alice", done, "run", { confirmed: true });
+      await action("alice", failed, "run", { confirmed: true });
+      await storage.conversations.claimActionRun(lost.message.id, 0, "alice"); // as if the server stopped mid-run
+      const res = await app.inject({ url: `/v1/projects/${pid}/conversations/${cid}/export?format=json`, headers: bearer(await tok("alice")) });
+      expect(res.statusCode, res.body).toBe(200);
+      const x = res.json();
+      const rec = (id: string) => x.messages.find((m: any) => m.id === id).recordedActions[0];
+      expect(rec(done.message.id)).toMatchObject({ inert: true, action: { command: "create_ticket" }, outcome: { status: "done", message: expect.stringMatching(/Export me/) } });
+      expect(rec(failed.message.id).outcome).toMatchObject({ status: "failed", error: { code: "tool_failed_500" } });
+      expect(rec(lost.message.id).outcome).toMatchObject({ status: "unknown" });
+      expect(rec(never.message.id)).not.toHaveProperty("outcome");
+      expect(JSON.stringify(x)).not.toContain("ranBy"); // who ran it is not exported (only the owner can)
+      const md = await app.inject({ url: `/v1/projects/${pid}/conversations/${cid}/export?format=markdown`, headers: bearer(await tok("alice")) });
+      expect(md.body).toMatch(/→ done .*Export me/);
+      expect(md.body).toContain("outcome unknown (it may or may not have happened)");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("deleting the conversation deletes its tool runs", async () => {
     const { app, ask, action, storage, tok, pid } = await setup();
     try {
@@ -408,7 +457,7 @@ describe("projects without `app` keep the 2.7 behaviour", () => {
       expect(body.actions).toEqual([{ type: "ui_command", command: "anything_goes", label: "Run anything_goes" }]);
       const check = await app.inject({ method: "POST", url: `/v1/projects/demo/conversations/${body.conversationId}/messages/${body.message.id}/actions/0/check`, payload: {}, headers: { "x-chatbot-user": "alice" } });
       expect(check.json()).toEqual({ allowed: true, action: { type: "ui_command", command: "anything_goes", label: "Run anything_goes" } });
-      expect((await app.inject({ url: "/v1/projects/demo/app", headers: { "x-chatbot-user": "alice" } })).json()).toEqual({ menu: [], tools: [] });
+      expect((await app.inject({ url: "/v1/projects/demo/app", headers: { "x-chatbot-user": "alice" } })).json()).toEqual({ menu: [], tools: [], toolCalling: "all" });
     } finally {
       await app.close();
     }

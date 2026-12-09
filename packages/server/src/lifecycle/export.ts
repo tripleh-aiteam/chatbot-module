@@ -23,12 +23,13 @@ import { readerOf } from "../auth/permissions.js";
 import type { Principal } from "../auth/types.js";
 import type { KnowledgeStore } from "../rag/types.js";
 import { publicMessage } from "../storage/memory.js";
-import type { StoredMessage } from "../storage/types.js";
+import type { ActionRun, StoredMessage } from "../storage/types.js";
 import type { ExportData } from "./types.js";
 
 export const EXPORT_NOTICES: ConversationExport["notices"] = {
   attachments: "Attachments are listed by name, type and size only. File contents are not included in this export.",
-  actions: "Recorded actions are inert history of what an answer offered. Nothing in this file is run when it is opened or imported.",
+  actions:
+    "Recorded actions are inert history of what an answer offered. Nothing in this file is run when it is opened or imported. Outcomes are included for server tools that were run; pages and page tools have no recorded outcome.",
   citations: "Sources you can no longer open are marked unavailable and their excerpts are removed.",
   modelInput:
     "Exporting shows what is stored for you; it does not make this text available as input for future answers. Earlier answers based on sources you can no longer open are still withheld from the model.",
@@ -55,6 +56,13 @@ export async function visibleMessages(knowledge: KnowledgeStore, principal: Prin
   });
 }
 
+/** A recorded server-tool run as an inert outcome (never who ran it: only the owner can, and the export is theirs). */
+function outcomeOf(r: ActionRun | undefined): { outcome?: NonNullable<ExportedMessage["recordedActions"]>[number]["outcome"] } {
+  if (!r) return {};
+  if (r.status === "running") return { outcome: { status: "unknown", at: r.createdAt } };
+  return { outcome: { status: r.status, ...(r.message ? { message: r.message } : {}), ...(r.error ? { error: { code: r.error.code, message: r.error.message } } : {}), at: r.finishedAt ?? r.createdAt } };
+}
+
 const attachment = (a: AttachmentRef): ExportedAttachment => ({ id: a.id, name: a.name, contentType: a.contentType, sizeBytes: a.sizeBytes, contentIncluded: false });
 
 /** `itemAttachments`: public metadata of attachments linked by items that never started (they have no message yet). */
@@ -63,6 +71,7 @@ export function buildExport(data: ExportData, visible: Message[], itemAttachment
   for (const i of data.items) if (i.answerMessageId && i.error) errors.set(i.answerMessageId, { code: i.error.code, message: i.error.message });
   const byId = new Map<string, AttachmentRef>(itemAttachments.map((a) => [a.id, a]));
   for (const m of visible) for (const a of m.attachments ?? []) byId.set(a.id, a);
+  const runs = new Map(data.actionRuns.map((r) => [`${r.messageId}:${r.index}`, r]));
   return {
     format: EXPORT_FORMAT_ID,
     version: 1,
@@ -85,7 +94,7 @@ export function buildExport(data: ExportData, visible: Message[], itemAttachment
           }));
         }
         if (m.attachments?.length) out.attachments = m.attachments.map(attachment);
-        if (m.actions?.length) out.recordedActions = m.actions.map((action) => ({ inert: true as const, action }));
+        if (m.actions?.length) out.recordedActions = m.actions.map((action, i) => ({ inert: true as const, action, ...outcomeOf(runs.get(`${m.id}:${i}`)) }));
         const err = errors.get(m.id);
         if (err && (m.status === "error" || m.status === "interrupted")) out.error = err;
         return out;
@@ -130,6 +139,12 @@ function describeAction(a: ChatAction): string {
   return `suggested replies ${a.replies.map(code).join(", ")}`;
 }
 
+function outcomeText(o: NonNullable<NonNullable<ExportedMessage["recordedActions"]>[number]["outcome"]>): string {
+  if (o.status === "unknown") return `started ${o.at}; outcome unknown (it may or may not have happened)`;
+  if (o.status === "done") return `done ${o.at}${o.message ? `: ${text(o.message)}` : ""}`;
+  return `failed ${o.at}${o.error ? ` (${code(o.error.code)}: ${text(o.error.message)})` : ""}`;
+}
+
 const human = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 / 1024).toFixed(1)} MiB`);
 
 export function toMarkdown(x: ConversationExport): string {
@@ -160,7 +175,7 @@ export function toMarkdown(x: ConversationExport): string {
     }
     if (m.recordedActions?.length) {
       lines.push("Recorded actions (inert history; not run):");
-      for (const r of m.recordedActions) lines.push(`- ${describeAction(r.action)}`);
+      for (const r of m.recordedActions) lines.push(`- ${describeAction(r.action)}${r.outcome ? ` → ${outcomeText(r.outcome)}` : ""}`);
       lines.push("");
     }
   }

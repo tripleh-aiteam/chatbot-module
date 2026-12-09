@@ -1,6 +1,6 @@
 /**
  * Local review page (development only). Sections: #auth, #isolation, #documents, #revocation, #adapter, #queue, #lifecycle,
- * #messages, #layouts, #rag.
+ * #messages, #layouts, #rag, #files, #providers, #actions, #voice.
  *
  * Every check calls the REAL chatbot API. Identities are FICTIONAL users whose tokens are signed by the local
  * development identity provider (scripts/dev-idp.mjs, keys from `npm run auth:dev-setup`). Choosing a user here does
@@ -10,6 +10,7 @@ import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatClient, ChatbotError, checkCitations } from "@triple-h/chatbot/client";
 import { ChatPanel, ChatWidget, parseMarkdown, type ChatTheme } from "@triple-h/chatbot/react";
+import { prepareSpeechText, type AudioCapture, type CaptureOptions } from "@triple-h/chatbot/voice";
 import { TINY_PNG, makeDocx, makePdf, makePptx, makeXlsx } from "../../../packages/server/test/fixtures/files";
 
 const API = (import.meta.env.VITE_CHATBOT_API_URL ?? "http://127.0.0.1:4311").replace(/\/$/, "");
@@ -1344,6 +1345,204 @@ const ACTIONS: Check[] = [
   },
 ];
 
+// ---------------------------------------------------------------------------------------------------------------- voice (2.9)
+const VP = "review-voice";
+const vc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: VP, getToken: () => token(user) });
+const MOCK_TEXT = { en: "Please open the monthly sales report for March.", ko: "삼월 월간 판매 보고서를 열어 주세요." };
+
+async function fixtureBytes(name: string): Promise<Uint8Array> {
+  const r = await fetch(`/review-fixtures/${name}`);
+  if (!r.ok) throw new Error(`fixture ${name}: ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+/** POST audio to the transcription route as a fictional user (null: no sign-in). */
+async function postAudio(body: Uint8Array, type: string, query = "", user: User | null = "alice", signal?: AbortSignal): Promise<Raw> {
+  try {
+    const r = await fetch(`${API}/v1/projects/${VP}/transcriptions${query}`, {
+      method: "POST",
+      headers: { "content-type": type, ...(user ? { authorization: `Bearer ${await token(user)}` } : {}) },
+      body: body as BodyInit,
+      signal,
+    });
+    const text = await r.text();
+    let parsed: unknown = text;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      /* not json */
+    }
+    return { status: r.status, body: parsed, headers: r.headers };
+  } catch (e) {
+    return { status: 0, body: null, headers: null, networkError: (e as Error).message };
+  }
+}
+const heldState = async () => (await raw(`/v1/projects/${VP}/transcriptions/state`, { auth: `Bearer ${await token("alice")}` })).body as { inFlight: number; heldBytes: number };
+
+/** A silent 16 kHz mono WAV, built in the browser (for the length limit). */
+function silentWav(ms: number): Uint8Array {
+  const samples = Math.round((16_000 * ms) / 1000);
+  const b = new Uint8Array(44 + samples * 2);
+  const v = new DataView(b.buffer);
+  const str = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF");
+  v.setUint32(4, 36 + samples * 2, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, 16_000, true);
+  v.setUint32(28, 32_000, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  str(36, "data");
+  v.setUint32(40, samples * 2, true);
+  return b;
+}
+
+const VOICE: Check[] = [
+  {
+    id: "voice-service",
+    title: "The project says which transcription service is active and where audio goes (no address, model or key)",
+    expect: "service mock, location local, 30 s limit, simulated faults (development only), browser read-aloud",
+    run: async () => {
+      const v = (await vc().project()).features.voice;
+      const t = v?.transcription;
+      return ok(t?.service === "mock" && t.location === "local" && t.maxSeconds === 30 && t.simulatedFaults === true && v?.speech.mode === "browser", JSON.stringify(v));
+    },
+  },
+  {
+    id: "voice-en",
+    title: "A real English browser recording (WebM/Opus fixture) is checked from its bytes and returned as text for review",
+    expect: `200; container webm, codec opus, duration measured; text "${MOCK_TEXT.en}" (MOCK service: a fixed sentence, no recognition)`,
+    run: async () => {
+      const r = await postAudio(await fixtureBytes("voice-en.recorded.webm"), "audio/webm;codecs=opus", "?language=en");
+      const b = r.body;
+      return ok(r.status === 200 && b.container === "webm" && b.codec === "opus" && b.durationVerified === true && b.text === MOCK_TEXT.en, `${r.status} ${JSON.stringify(b)}`);
+    },
+  },
+  {
+    id: "voice-ko",
+    title: "A real Korean WAV fixture",
+    expect: `200; container wav; text "${MOCK_TEXT.ko}" (MOCK)`,
+    run: async () => {
+      const r = await postAudio(await fixtureBytes("voice-ko.wav"), "audio/wav", "?language=ko");
+      return ok(r.status === 200 && r.body.container === "wav" && r.body.text === MOCK_TEXT.ko, `${r.status} ${JSON.stringify(r.body)}`);
+    },
+  },
+  {
+    id: "voice-no-send",
+    title: "Transcribing does not send a message or create a conversation",
+    expect: "Alice's conversation count is the same before and after",
+    run: async () => {
+      const before = (await vc().listConversations()).length;
+      const r = await postAudio(await fixtureBytes("voice-en.wav"), "audio/wav");
+      const after = (await vc().listConversations()).length;
+      return ok(r.status === 200 && before === after, `transcription ${r.status}; conversations ${before} -> ${after}`);
+    },
+  },
+  {
+    id: "voice-mismatch",
+    title: "The declared type must match the bytes (a WAV sent as audio/webm)",
+    expect: "415 unsupported_audio",
+    run: async () => {
+      const r = await postAudio(await fixtureBytes("voice-en.wav"), "audio/webm");
+      return ok(r.status === 415 && r.body?.error?.code === "unsupported_audio", `${r.status} ${JSON.stringify(r.body)}`);
+    },
+  },
+  {
+    id: "voice-malformed",
+    title: "Malformed audio and a non-audio type are refused",
+    expect: "text bytes as audio/ogg: 400 or 415; text/plain: 415",
+    run: async () => {
+      const a = await postAudio(new TextEncoder().encode("this is not audio at all"), "audio/ogg");
+      const b = await postAudio(await fixtureBytes("voice-en.wav"), "text/plain");
+      return ok([400, 415].includes(a.status) && b.status === 415, `ogg text ${a.status} ${a.body?.error?.code}; text/plain ${b.status} ${b.body?.error?.code}`);
+    },
+  },
+  {
+    id: "voice-too-long",
+    title: "A recording longer than the project's limit is refused from its measured length",
+    expect: "32 s of silence with a 30 s limit: 422 audio_too_long",
+    run: async () => {
+      const r = await postAudio(silentWav(32_000), "audio/wav");
+      return ok(r.status === 422 && r.body?.error?.code === "audio_too_long", `${r.status} ${JSON.stringify(r.body)}`);
+    },
+  },
+  {
+    id: "voice-auth",
+    title: "Transcription needs a verified sign-in",
+    expect: "no token: 401",
+    run: async () => {
+      const r = await postAudio(await fixtureBytes("voice-en.wav"), "audio/wav", "", null);
+      return ok(r.status === 401, `${r.status}`);
+    },
+  },
+  {
+    id: "voice-fail",
+    title: "Simulated service failure and an empty result (development-only faults)",
+    expect: "?fault=fail: 502 transcription_failed; ?fault=empty: 200 with empty text",
+    run: async () => {
+      const a = await postAudio(await fixtureBytes("voice-en.wav"), "audio/wav", "?fault=fail");
+      const b = await postAudio(await fixtureBytes("voice-en.wav"), "audio/wav", "?fault=empty");
+      return ok(a.status === 502 && a.body?.error?.code === "transcription_failed" && b.status === 200 && b.body.text === "", `fail ${a.status} ${a.body?.error?.code}; empty ${b.status} "${b.body?.text}"`);
+    },
+  },
+  {
+    id: "voice-timeout",
+    title: "A service that never answers is stopped at the deadline",
+    expect: "?fault=hang: 504 transcription_timeout after about 3 s; nothing is held afterwards",
+    run: async () => {
+      const t0 = Date.now();
+      const r = await postAudio(await fixtureBytes("voice-en.wav"), "audio/wav", "?fault=hang");
+      const s = await heldState();
+      return ok(r.status === 504 && r.body?.error?.code === "transcription_timeout" && s.inFlight === 0 && s.heldBytes === 0, `${r.status} after ${Date.now() - t0} ms; held ${JSON.stringify(s)}`);
+    },
+  },
+  {
+    id: "voice-cancel-cleanup",
+    title: "Cancel (the browser drops the request) frees the temporary audio on the server",
+    expect: "while waiting: 1 in flight with the recording's bytes held in memory; after cancel: 0 and 0 bytes",
+    run: async () => {
+      const bytes = await fixtureBytes("voice-en.wav");
+      const ctl = new AbortController();
+      const pending = postAudio(bytes, "audio/wav", "?fault=hang", "alice", ctl.signal);
+      let during = await heldState();
+      for (let i = 0; i < 40 && during.inFlight === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        during = await heldState();
+      }
+      ctl.abort();
+      await pending;
+      let after = await heldState();
+      for (let i = 0; i < 40 && after.inFlight !== 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        after = await heldState();
+      }
+      return ok(during.inFlight === 1 && during.heldBytes === bytes.length && after.inFlight === 0 && after.heldBytes === 0, `during ${JSON.stringify(during)}; after ${JSON.stringify(after)}`);
+    },
+  },
+  {
+    id: "voice-usage",
+    title: "Audio seconds are counted in the caller's usage, separately from chat requests",
+    expect: "audioSeconds greater than 0 for Alice",
+    run: async () => {
+      const u = await vc().myUsage();
+      return ok((u.user.audioSeconds ?? 0) > 0, JSON.stringify(u.user));
+    },
+  },
+  {
+    id: "voice-speech-text",
+    title: "Read-aloud text leaves out formatting, raw links and code",
+    expect: "no **, no https://, no code; numbers kept",
+    run: async () => {
+      const s = prepareSpeechText("**Sales** rose 3.5% [1]. See https://example.com/r.\n\n```js\nlet x = 1;\n```", "en");
+      return ok(!/\*\*|https?:|let x|\[1\]/.test(s) && s.includes("3.5%") && s.includes("Code omitted."), s);
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -1460,6 +1659,19 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
     ),
     checks: ACTIONS,
     chat: { project: AP, persist: true },
+  },  {
+    id: "voice",
+    title: "14. Voice input and read-aloud",
+    intro: (
+      <>
+        Project <code>review-voice</code>: Record, then the text appears in the message box for you to check and edit, then you press Send. Nothing is sent on its
+        own. Transcription here is the <strong>MOCK</strong> service: it checks the recording's real format and length, then returns one fixed sentence per language
+        (it does not listen). The checks send <strong>real</strong> fictional recordings (operating-system voices, and the same audio recorded by Chrome) from{" "}
+        <code>/review-fixtures/</code>. <code>?fault=</code> failures exist only in development. Read-aloud uses this browser&apos;s own voices, which may use an
+        online service; they are not guaranteed to work offline.
+      </>
+    ),
+    checks: VOICE,
   },
 ];
 
@@ -1524,6 +1736,7 @@ function SectionView({ s }: { s: (typeof SECTIONS)[number] }) {
       </table>
       {s.chat && <TryIt project={s.chat.project} section={s.id} persist={s.chat.persist} />}
       {s.id === "layouts" && <LayoutDemos />}
+      {s.id === "voice" && <VoiceTry />}
     </section>
   );
 }
@@ -1582,6 +1795,137 @@ function ActionSteps() {
       </li>
       <li>
         As alice, send <code>use tool close_ticket {"{"}"id":"T-1"{"}"}</code> and confirm: the FAKE application refuses it with its own rule. As carol it is closed.
+      </li>
+    </ol>
+  );
+}
+
+/**
+ * A SIMULATED microphone for the review: it "records" by counting time and hands over the fictional fixture recorded by
+ * Chrome (WebM/Opus). For machines without a microphone, and for repeatable reviews. Clearly not a real device.
+ */
+function fixtureMic(language: "en" | "ko"): AudioCapture {
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let started = 0;
+  let rec = false;
+  const halt = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    rec = false;
+  };
+  return {
+    get recording() {
+      return rec;
+    },
+    async start(o?: CaptureOptions) {
+      rec = true;
+      started = Date.now();
+      timer = setInterval(() => {
+        const ms = Date.now() - started;
+        o?.onTick?.(ms);
+        if (o?.maxMs && ms >= o.maxMs) {
+          halt();
+          o.onLimit?.("duration");
+        }
+      }, 250);
+    },
+    async stop() {
+      const ms = Date.now() - started;
+      halt();
+      const bytes = await fixtureBytes(`voice-${language}.recorded.webm`);
+      return { blob: new Blob([bytes as BlobPart], { type: "audio/webm;codecs=opus" }), mimeType: "audio/webm;codecs=opus", durationMs: ms, bytes: bytes.length };
+    },
+    cancel: halt,
+  };
+}
+
+/** Voice section: chat with voice on, with a real or a SIMULATED microphone. */
+function VoiceTry() {
+  const [user, setUser] = useState<User>("alice");
+  const [language, setLanguage] = useState<"en" | "ko">("en");
+  const [device, setDevice] = useState<"real" | "simulated">("real");
+  const [service, setService] = useState("checking…");
+  useEffect(() => {
+    vc()
+      .project()
+      .then((p) => {
+        const t = p.features.voice?.transcription;
+        setService(t ? `${t.service} (${t.location}${t.service === "mock" ? ", fixed sentence, no recognition" : ""}), limit ${t.maxSeconds} s` : "none");
+      })
+      .catch((e) => setService(`unavailable: ${(e as Error).message}`));
+  }, []);
+  const secure = typeof window !== "undefined" && window.isSecureContext;
+  return (
+    <div data-testid="voice-try" style={{ marginTop: 12 }}>
+      <p style={{ fontSize: 13 }} data-testid="voice-active-service">
+        Active transcription service: <strong>{service}</strong>. Read-aloud: this browser&apos;s voices. Secure page: <strong>{secure ? "yes" : "NO (the microphone is unavailable)"}</strong>.
+      </p>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", margin: "8px 0", fontSize: 13 }}>
+        <label>
+          User{" "}
+          <select data-testid="voice-user" value={user} onChange={(e) => setUser(e.target.value as User)}>
+            {["alice", "bob", "carol"].map((u) => (
+              <option key={u}>{u}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Language{" "}
+          <select data-testid="voice-language" value={language} onChange={(e) => setLanguage(e.target.value as "en" | "ko")}>
+            <option value="en">English</option>
+            <option value="ko">한국어</option>
+          </select>
+        </label>
+        <label>
+          Microphone{" "}
+          <select data-testid="voice-device" value={device} onChange={(e) => setDevice(e.target.value as "real" | "simulated")}>
+            <option value="real">Real microphone (the browser asks for permission)</option>
+            <option value="simulated">SIMULATED: plays the fictional {language === "ko" ? "Korean" : "English"} fixture</option>
+          </select>
+        </label>
+      </div>
+      <ChatPanel
+        key={`${user}-${language}-${device}`}
+        baseUrl={API}
+        projectId={VP}
+        getToken={() => token(user)}
+        userId={user}
+        persistConversation
+        language={language}
+        voice={device === "simulated" ? { capture: () => fixtureMic(language) } : true}
+        style={{ height: 480 }}
+      />
+      <VoiceSteps />
+    </div>
+  );
+}
+
+function VoiceSteps() {
+  return (
+    <ol data-testid="voice-steps" style={{ fontSize: 13, color: "#1A1D23", lineHeight: 1.6 }}>
+      <li>
+        <strong>Record and review:</strong> press 🎤. With the real microphone the browser asks for permission first (allowed on http://127.0.0.1 because it counts as
+        a secure page). The bar shows <em>Recording 0:03 / 0:30</em>. Press <em>Stop recording</em>: <em>Transcribing…</em>, then the text is in the message box and
+        nothing is sent. Edit it and press Send.
+      </li>
+      <li>
+        <strong>Discard and cancel:</strong> start a recording and press <em>Discard recording</em>: nothing is transcribed. Record again, press <em>Stop recording</em>{" "}
+        and then <em>Cancel transcription</em> within about half a second: the box stays empty.
+      </li>
+      <li>
+        <strong>While another answer runs:</strong> send <code>[slow] write a long answer</code>, then record. The transcript arrives while the answer is still written
+        (its Stop button is separate). It stays editable; Send puts it in the queue, answered after the current one.
+      </li>
+      <li>
+        <strong>Read aloud:</strong> press <em>🔊 Read aloud</em> under an answer, then <em>Stop speaking</em>. <em>Read new answers aloud</em> is off until you tick it.
+        Links, code and formatting marks are not read out.
+      </li>
+      <li>
+        <strong>Korean:</strong> choose 한국어: labels are Korean and the mock returns the Korean sentence; read-aloud uses a Korean voice if this computer has one.
+      </li>
+      <li>
+        <strong>Errors:</strong> block the microphone in the site settings and press 🎤: the bar explains how to allow it. Server failures (timeout, failure, bad audio)
+        are in the checks above; the chat itself never sends <code>?fault=</code>.
       </li>
     </ol>
   );

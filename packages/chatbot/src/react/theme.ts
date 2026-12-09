@@ -170,6 +170,11 @@ export const SCOPED_CSS = `
 .thcb-img-blocked{display:inline-block;border:1px dashed var(--thcb-border);border-radius:6px;padding:2px 6px;font-size:12px;color:var(--thcb-text-muted)}
 .thcb-cursor::after{content:"▍";animation:thcb-blink 1s steps(2) infinite;margin-left:1px}
 @keyframes thcb-blink{50%{opacity:0}}
+.thcb-voice-btn{min-width:44px;min-height:44px}
+.thcb-rec{display:inline-flex;align-items:center;gap:6px}
+.thcb-rec-dot{width:10px;height:10px;border-radius:50%;background:var(--thcb-danger,#B42318);animation:thcb-pulse 1.2s ease-in-out infinite}
+@keyframes thcb-pulse{50%{opacity:.35}}
+.thcb-btn[aria-disabled="true"]{opacity:.55}
 .thcb-body{display:flex;flex:1;min-height:0}
 .thcb-side{width:260px;flex:none;border-right:1px solid var(--thcb-border);display:flex;flex-direction:column;min-height:0;background:var(--thcb-surface)}
 .thcb-main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}

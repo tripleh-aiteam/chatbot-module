@@ -433,24 +433,26 @@ export class PostgresUsageStore implements UsageStore {
 
   async add(e: UsageEntry): Promise<void> {
     await this.pool.query(
-      `INSERT INTO usage_daily (tenant_id, project_id, user_id, day, provider, model, requests, estimated_requests, input_tokens, output_tokens)
-       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
+      `INSERT INTO usage_daily (tenant_id, project_id, user_id, day, provider, model, requests, estimated_requests, input_tokens, output_tokens, audio_ms)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10)
        ON CONFLICT (tenant_id, project_id, day, user_id, provider, model) DO UPDATE SET
          requests = usage_daily.requests + 1,
          estimated_requests = usage_daily.estimated_requests + EXCLUDED.estimated_requests,
          input_tokens = usage_daily.input_tokens + EXCLUDED.input_tokens,
-         output_tokens = usage_daily.output_tokens + EXCLUDED.output_tokens`,
-      [e.tenantId, e.projectId, e.subject, e.day, e.provider, e.model ?? "", e.estimated ? 1 : 0, e.inputTokens, e.outputTokens],
+         output_tokens = usage_daily.output_tokens + EXCLUDED.output_tokens,
+         audio_ms = usage_daily.audio_ms + EXCLUDED.audio_ms`,
+      [e.tenantId, e.projectId, e.subject, e.day, e.provider, e.model ?? "", e.estimated ? 1 : 0, e.inputTokens, e.outputTokens, Math.round(e.audioMs ?? 0)],
     );
   }
 
   async totals(q: { tenantId: string; projectId: string; day: string; subject?: string }): Promise<UsageTotals> {
     const { rows } = await this.pool.query(
-      `SELECT COALESCE(SUM(requests), 0)::int AS requests, COALESCE(SUM(input_tokens), 0)::bigint AS input, COALESCE(SUM(output_tokens), 0)::bigint AS output
+      `SELECT COALESCE(SUM(requests) FILTER (WHERE provider NOT LIKE 'transcription:%'), 0)::int AS requests, COALESCE(SUM(input_tokens), 0)::bigint AS input,
+              COALESCE(SUM(output_tokens), 0)::bigint AS output, COALESCE(SUM(audio_ms), 0)::bigint AS audio
          FROM usage_daily WHERE tenant_id = $1 AND project_id = $2 AND day = $3 AND ($4::text IS NULL OR user_id = $4)`,
       [q.tenantId, q.projectId, q.day, q.subject ?? null],
     );
-    return { requests: rows[0].requests, inputTokens: Number(rows[0].input), outputTokens: Number(rows[0].output) };
+    return { requests: rows[0].requests, inputTokens: Number(rows[0].input), outputTokens: Number(rows[0].output), audioMs: Number(rows[0].audio) };
   }
 }
 
@@ -540,7 +542,7 @@ function toAttachment(r: any): StoredAttachment {
   };
 }
 
-function actionRun(r: Record<string, any>): ActionRun {
+export function actionRun(r: Record<string, any>): ActionRun {
   return {
     messageId: r.message_id,
     index: r.action_index,

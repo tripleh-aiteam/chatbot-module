@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolveSecret } from "./config.js";
 import { validateOcr, type OcrConfig } from "./attachments/ocr.js";
 import { resolveAppUrls, validateApp, type AppConfig } from "./app-registry.js";
+import { publicVoiceInfo, validateVoice, type VoiceConfig } from "./voice/config.js";
 import type { PersistenceInfo, ProjectInfo } from "@triple-h/chatbot/protocol";
 
 /**
@@ -97,9 +98,12 @@ export interface KnowledgePolicy {
  *   gemini are always "remote". Declare "local" only for a service on infrastructure you control.
  * contextWindow: the provider is skipped for prompts that do not fit. maxOutputTokens: passed to the provider.
  * timeouts: firstTokenMs (default 120000) until the first text; idleMs (default 60000) between pieces.
+ * tools (2.8.1): false when this model cannot call tools (many small local models cannot). Default true for mock,
+ *   ollama, openai-compatible, anthropic and gemini; an "http" project backend never receives tools.
  */
 export interface ProviderCommon {
   location?: "local" | "remote";
+  tools?: boolean;
   contextWindow?: number;
   maxOutputTokens?: number;
   timeouts?: { firstTokenMs?: number; idleMs?: number };
@@ -190,6 +194,8 @@ export interface ProjectConfig {
   budget?: { dailyTokensPerUser?: number; dailyTokensPerProject?: number };
   /** The host application's pages and tools (2.8; see docs/ACTIONS.md). Omit: actions behave as before 2.8. */
   app?: AppConfig;
+  /** Voice input and read-aloud (2.9; docs/VOICE.md). Omit: no voice. */
+  voice?: VoiceConfig;
   rag: RagConfig;
   /**
    * File uploads. `allowedTypes` defaults to text, PDF, DOCX, XLSX, PPTX and PNG/JPEG/WebP. `maxChars` (default 20000,
@@ -310,6 +316,9 @@ function resolveUrlRefs(p: ProjectConfig): ProjectConfig {
   if (p.provider) out.provider = base(out.provider, "provider");
   if (Array.isArray(p.fallbacks)) out.fallbacks = p.fallbacks.map((f, i) => base(f, `fallbacks[${i}]`));
   if (p.app && typeof p.app === "object") out.app = resolveAppUrls(p.app, (v, field) => fix(v, field));
+  if (p.voice?.transcription && typeof p.voice.transcription === "object" && typeof p.voice.transcription.url === "string") {
+    out.voice = { ...p.voice, transcription: { ...p.voice.transcription, url: fix(p.voice.transcription.url, "voice.transcription.url") } };
+  }
   if (p.attachments?.ocr && typeof p.attachments.ocr === "object") {
     out.attachments = { ...p.attachments, ocr: { ...p.attachments.ocr, url: fix(p.attachments.ocr.url, "attachments.ocr.url")! } };
   }
@@ -334,6 +343,7 @@ function validateProject(p: ProjectConfig): void {
   validateRetention(p, where);
   validateContext(p, where);
   validateAttachments(p, where);
+  validateVoice(p, where);
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);
   validateAuth(p, where);
@@ -362,6 +372,8 @@ function validateProvider(c: ProviderConfig, label: string, primary: boolean): v
     throw new Error(`${label}.apiKey must be "env:NAME" or "file:PATH" (keys never live in the projects file)`);
   }
   if (c.location !== undefined && c.location !== "local" && c.location !== "remote") throw new Error(`${label}.location must be "local" or "remote"`);
+  if (c.tools !== undefined && typeof c.tools !== "boolean") throw new Error(`${label}.tools must be true or false`);
+  if (c.kind === "http" && c.tools === true) throw new Error(`${label}: an "http" project backend cannot receive tools`);
   if ((c.kind === "anthropic" || c.kind === "gemini") && c.location === "local") throw new Error(`${label}: ${c.kind} is a remote service; location cannot be "local"`);
   if (!int(c.contextWindow, 1024, 2_000_000)) throw new Error(`${label}.contextWindow must be an integer from 1024 to 2000000`);
   if (!int(c.maxOutputTokens, 16, 200_000)) throw new Error(`${label}.maxOutputTokens must be an integer from 16 to 200000`);
@@ -541,6 +553,7 @@ export function publicProjectInfo(p: ProjectConfig, persistence: PersistenceInfo
       rag: p.rag.kind !== "none",
       attachments: p.attachments?.enabled ?? false,
       persistence,
+      ...(publicVoiceInfo(p) ? { voice: publicVoiceInfo(p) } : {}),
     },
     provider: { kind: p.provider.kind, model: "model" in p.provider ? p.provider.model : undefined },
     auth:

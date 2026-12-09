@@ -9,7 +9,7 @@
  */
 import pg from "pg";
 import { QUEUE_CHANNEL, ITEM_COLS, toItem } from "../queue/postgres.js";
-import { CONV_COLS, MSG_COLS, toConversation, withAttachments } from "../storage/postgres.js";
+import { CONV_COLS, MSG_COLS, actionRun, toConversation, withAttachments } from "../storage/postgres.js";
 import type { Owner } from "../storage/types.js";
 import {
   UUID,
@@ -181,9 +181,11 @@ export class PostgresLifecycleStore implements LifecycleStore {
       const rows = (await c.query(`SELECT ${MSG_COLS} FROM messages WHERE conversation_id = $1 ORDER BY created_at, id`, [cid])).rows;
       const items = (await c.query(`SELECT ${ITEM_COLS} FROM queue_items WHERE conversation_id = $1 ORDER BY position`, [cid])).rows.map(toItem);
       const q = (await c.query("SELECT state, pause_reason FROM conversation_queues WHERE conversation_id = $1", [cid])).rows[0];
+      const runs = (await c.query("SELECT r.* FROM action_runs r JOIN messages m ON m.id = r.message_id WHERE m.conversation_id = $1 ORDER BY r.created_at", [cid])).rows.map(actionRun);
       return {
         conversation: toConversation(conv),
         messages: await withAttachments(c, rows),
+        actionRuns: runs,
         items,
         queue: { state: q?.state ?? "idle", pauseReason: q?.state === "paused" ? (q.pause_reason ?? undefined) : undefined },
       };

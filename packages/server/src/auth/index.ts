@@ -49,6 +49,9 @@ export function assertAuthPolicy(projects: ProjectRegistry, policy: AuthPolicy):
     if ([p.provider, ...(p.fallbacks ?? [])].some((c) => c.kind === "mock" && c.faults) && policy.environment !== "development") {
       problems.push(`project "${p.id}": provider.faults (fault injection) is development-only and is refused in production`);
     }
+    if (p.voice?.transcription?.faults && policy.environment !== "development") {
+      problems.push(`project "${p.id}": voice.transcription.faults (simulated transcription failures) is development-only and is refused in production`);
+    }
     if (p.devLifecycleControls && policy.environment !== "development") {
       problems.push(`project "${p.id}": devLifecycleControls (simulated clean-up failures, back-dating) is development-only and is refused in production`);
     }

@@ -1,5 +1,6 @@
 # Migration guide
 
+- [2.8 -> 2.9: voice, and the 2.8.1 tool fixes](#28---29-voice-and-the-281-tool-fixes)
 - [2.7 -> 2.8: application pages and actions](#27---28-application-pages-and-actions)
 - [2.6 -> 2.7: providers, fallback and budgets](#26---27-providers-fallback-and-budgets)
 - [2.5 -> 2.6: reading files](#25---26-reading-files)
@@ -9,6 +10,36 @@
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.8 -> 2.9: voice, and the 2.8.1 tool fixes
+
+Semantics: [docs/VOICE.md](docs/VOICE.md); tool fixes in [docs/ACTIONS.md](docs/ACTIONS.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package. It adds no dependency.
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate`. Migration `011_voice_usage.sql` adds the column
+   `usage_daily.audio_ms` (default 0).
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.9.0. Do this only if you want voice; older clients keep working.
+
+### Behaviour changes callers can see
+
+- **Voice is off** unless a project adds `voice` and the host turns it on. Projects without `voice` do not change.
+- **New route:** `POST …/transcriptions`. New `features.voice` and `usage.user.audioSeconds`. New CORS request
+  header `x-audio-duration-ms`.
+- **Exact comparisons:** usage totals now carry `audioMs` (server) and `audioSeconds` (`GET …/me/usage`). Update any
+  test that compares those objects exactly.
+- **Tool calling (2.8.1):**
+  - `anthropic` and `gemini` providers now receive the project's tools;
+  - mark a provider entry `"tools": false` if its model cannot use them;
+  - `GET …/app` adds `toolCalling`;
+  - tool schemas and the application block now count in the context budget, so a prompt near the window may keep
+    slightly less history or evidence than in 2.8.0.
+- **Export:** `recordedActions[].outcome` (2.8.1) records tool outcomes.
+- **New subpath:** `@triple-h/chatbot/voice`, with the recorder and speech interfaces. It has no React and no
+  server code.
 
 ## 2.7 -> 2.8: application pages and actions
 

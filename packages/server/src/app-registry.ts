@@ -16,7 +16,7 @@
  */
 import type { ChatAction } from "@triple-h/chatbot/protocol";
 import type { Principal } from "./auth/types.js";
-import type { ProjectConfig, UpstreamIdentityConfig } from "./projects.js";
+import type { ProjectConfig, ProviderConfig, UpstreamIdentityConfig } from "./projects.js";
 
 export type Localized = string | { en?: string; ko?: string };
 
@@ -265,6 +265,20 @@ export function toolSpecs(project: ProjectConfig, principal: Principal): ToolSpe
   return out;
 }
 
+/** Whether this provider is sent tool definitions (2.8.1). */
+export function providerSupportsTools(c: ProviderConfig): boolean {
+  return c.kind !== "http" && c.tools !== false;
+}
+
+/**
+ * Tool calling across the project's chain (2.8.1): "all" models can call tools, only "some" (the others answer in
+ * text without buttons), or "none" (pages and tools are only described in text; no buttons are proposed).
+ */
+export function toolCalling(p: ProjectConfig): "all" | "some" | "none" {
+  const all = [p.provider, ...(p.fallbacks ?? [])].map(providerSupportsTools);
+  return all.every(Boolean) ? "all" : all.some(Boolean) ? "some" : "none";
+}
+
 const clip = (v: unknown, n: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, n) : "");
 
 /**
@@ -284,6 +298,8 @@ export function appPromptBlock(project: ProjectConfig, principal: Principal, con
     lines.push("Tools (you can only propose them; the user decides):");
     for (const t of tools) lines.push(`- ${t.name}: ${clip(t.description, 300)}`);
   }
+  // 2.8.1: a chain whose models cannot call tools must not pretend to offer buttons
+  if (toolCalling(project) === "none") lines.push("You cannot open pages or run tools in this chat. If the user wants one, tell them which page or tool to use in the application itself.");
   const path = clip(context?.path, 300);
   if (path.startsWith("/")) {
     const here = menu.find((m) => m.path === pathOnly(path));

@@ -11,7 +11,9 @@
  *   handle.unmount();
  *
  * Auto-mount with tokens: data-token-function="myGetChatbotToken" names a global function with the same signature.
- * Other attributes: data-theme="light|dark|auto", data-layout="inline|fullpage|sidebar" (panel mode), data-language.
+ * Other attributes: data-theme="light|dark|auto", data-layout="inline|fullpage|sidebar" (panel mode), data-language,
+ * data-voice="on" (2.9: microphone and read-aloud when the project offers them; the page must be https or localhost,
+ * and a page that frames this one needs <iframe allow="microphone">).
  *
  * Only public configuration goes here. Never place server keys or long-lived credentials in a page.
  */
@@ -55,6 +57,8 @@ export interface EmbedOptions {
   messageControls?: boolean;
   /** Return true to load an image in answers. Default: external images are never loaded. 2.4+. */
   allowImage?: (src: string) => boolean;
+  /** Voice input and read-aloud when the project offers them. Off by default. 2.9+. */
+  voice?: boolean | { autoRead?: boolean; readAloud?: boolean; maxSeconds?: number };
 }
 
 export interface EmbedHandle {
@@ -103,6 +107,7 @@ export function mount(options: EmbedOptions): EmbedHandle {
     conversationList: options.conversationList,
     messageControls: options.messageControls,
     allowImage: options.allowImage,
+    voice: options.voice,
   };
   root.render(mode === "panel" ? <ChatPanel {...common} layout={options.layout} style={{ height: "100%" }} /> : <ChatWidget {...common} />);
   return {
@@ -121,7 +126,7 @@ declare global {
 }
 
 if (typeof window !== "undefined") {
-  window.TripleHChatbot = { mount, version: "2.8.0" };
+  window.TripleHChatbot = { mount, version: "2.9.0" };
   const script = document.currentScript as HTMLScriptElement | null;
   const baseUrl = script?.dataset.baseUrl;
   const projectId = script?.dataset.projectId;
@@ -139,6 +144,7 @@ if (typeof window !== "undefined") {
         title: script.dataset.title,
         theme: ["light", "dark", "auto"].includes(script.dataset.theme ?? "") ? { mode: script.dataset.theme as "light" | "dark" | "auto" } : undefined,
         layout: ["inline", "fullpage", "sidebar"].includes(script.dataset.layout ?? "") ? (script.dataset.layout as "inline" | "fullpage" | "sidebar") : undefined,
+        voice: script.dataset.voice === "on" || script.dataset.voice === "true",
       });
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go, { once: true });
     else go();

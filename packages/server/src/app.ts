@@ -38,6 +38,8 @@ import { QueueEvents } from "./queue/events.js";
 import { registerQueueRoutes } from "./queue/routes.js";
 import { cleanTitle, registerConversationRoutes } from "./conversations/routes.js";
 import { registerActionRoutes } from "./actions/routes.js";
+import { registerVoiceRoutes } from "./voice/routes.js";
+import type { Transcriber } from "./voice/transcribers.js";
 import { QueueService, type QueueServiceOptions } from "./queue/service.js";
 import { QueueError } from "./queue/types.js";
 import { QueueWorker, type WorkerOptions } from "./queue/worker.js";
@@ -51,6 +53,8 @@ export interface AppDeps {
   providerFor?: (project: ProjectConfig) => ChatProvider;
   /** Builds each provider of a project's chain (2.7; tests use fakes). */
   providerForConfig?: (config: ProviderConfig, project: ProjectConfig) => ChatProvider;
+  /** Tests replace the transcription service (2.9). */
+  transcriberFor?: (project: ProjectConfig) => Transcriber;
   logger?: boolean;
   /** Queue worker and authorization-window settings (tests shorten leases; see queue/worker.ts). */
   queue?: WorkerOptions & QueueServiceOptions & { autoStart?: boolean };
@@ -154,7 +158,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         origin: !!origin && originAllowed(req as FastifyRequest, origin),
         methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         // delegation headers are deliberately absent: browsers cannot send them cross-origin
-        allowedHeaders: ["content-type", "authorization", USER_HEADER, "accept"],
+        allowedHeaders: ["content-type", "authorization", USER_HEADER, "accept", "x-audio-duration-ms"],
         exposedHeaders: ["www-authenticate", "content-disposition"],
         maxAge: 600,
       });
@@ -245,7 +249,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const limit = req.project!.budget?.dailyTokensPerUser;
     return {
       day,
-      user: t,
+      user: { requests: t.requests, inputTokens: t.inputTokens, outputTokens: t.outputTokens, audioSeconds: Math.round(t.audioMs / 1000) },
       budget: limit === undefined ? {} : { dailyTokensPerUser: limit, remainingForUser: Math.max(0, limit - t.inputTokens - t.outputTokens) },
     };
   });
@@ -262,6 +266,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerQueueRoutes(app, withPrincipal, queue);
   registerConversationRoutes(app, withPrincipal, { conversations: deps.storage.conversations, queue });
   registerActionRoutes(app, withPrincipal, { conversations: deps.storage.conversations, log: app.log });
+  registerVoiceRoutes(app, withPrincipal, { usage: deps.storage.usage, log: app.log, transcriberFor: deps.transcriberFor });
   registerLifecycleRoutes(app, withPrincipal, { service: lifecycle, retention, cleanup, store: deps.storage.lifecycle, faults, devControls });
 
   app.get<{ Params: { projectId: string; conversationId: string } }>(

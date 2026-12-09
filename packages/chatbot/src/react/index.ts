@@ -6,4 +6,5 @@ export { Markdown, parseMarkdown, plainText, safeHref, type MarkdownProps } from
 export { copyText } from "./clipboard.js";
 export { DARK_TOKENS, LIGHT_TOKENS, resolveTokens } from "./theme.js";
 export { TEXT as CHAT_TEXT, type ChatText } from "./strings.js";
+export { MicButton, ReadAloudButton, VoiceBar, useVoice, type Voice, type VoiceOptions, type VoicePhase } from "./voice.js";
 export { useChat, type BranchOutcome, type ChatTurn, type DeleteResult, type NoticeKind, type UseChat, type UseChatOptions } from "./useChat.js";

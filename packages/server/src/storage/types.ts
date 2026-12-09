@@ -115,12 +115,17 @@ export interface UsageEntry {
   inputTokens: number;
   outputTokens: number;
   estimated: boolean;
+  /** Milliseconds of audio transcribed (2.9); provider is then "transcription:<service>" and tokens are 0. */
+  audioMs?: number;
 }
 
 export interface UsageTotals {
+  /** Model requests (transcriptions are not counted here). */
   requests: number;
   inputTokens: number;
   outputTokens: number;
+  /** Audio transcribed (2.9). */
+  audioMs: number;
 }
 
 export interface UsageStore {

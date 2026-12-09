@@ -36,6 +36,7 @@ import {
   type QueueSnapshot,
   type StreamEvent,
   type SubmitResponse,
+  type TranscriptionResult,
 } from "../protocol/index.js";
 
 export * from "../protocol/index.js";
@@ -463,6 +464,30 @@ export class ChatClient {
   /** Run a SERVER tool once (2.8). `confirmed` must be true for tools that ask for confirmation. Never repeats a run. */
   runAction(conversationId: string, messageId: string, index: number, opts: { confirmed?: boolean } = {}): Promise<ActionRunResult> {
     return this.json(this.actionPath(conversationId, messageId, index, "run"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmed: opts.confirmed === true }) });
+  }
+
+  /**
+   * Turn a recording into text for the user to REVIEW (2.9). Works without any browser recording API: pass a Blob or
+   * raw bytes with their content type (audio/webm, audio/ogg, audio/mp4 or audio/wav). Nothing is sent as a chat
+   * message. Never retried automatically, not even after a 401: a refused or uncertain request is reported, and the
+   * caller decides whether to try again. Pass `signal` to cancel (the server then stops waiting for the service).
+   */
+  async transcribe(
+    audio: Blob | ArrayBuffer | Uint8Array,
+    opts: { contentType: string; language?: "en" | "ko" | "auto"; durationMs?: number; signal?: AbortSignal },
+  ): Promise<TranscriptionResult> {
+    const q = opts.language && opts.language !== "auto" ? `?language=${opts.language}` : "";
+    const headers = await this.headers({ "content-type": opts.contentType, ...(opts.durationMs !== undefined ? { "x-audio-duration-ms": String(Math.round(opts.durationMs)) } : {}) });
+    const body = audio instanceof Uint8Array ? new Uint8Array(audio) : audio;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(this.projectPath(`/transcriptions${q}`), { method: "POST", headers, body: body as RequestInit["body"], signal: opts.signal });
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") throw e;
+      throw new ChatbotError(`Could not reach the chatbot backend: ${(e as Error).message}`, "network", undefined, false);
+    }
+    if (!res.ok) throw await toError(res);
+    return (await res.json()) as TranscriptionResult;
   }
 
   private actionPath(conversationId: string, messageId: string, index: number, op: "check" | "run", language: "en" | "ko" = "en"): string {

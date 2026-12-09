@@ -343,6 +343,41 @@ where `:index` is the action's position in the assistant message's `actions`.
 - Run error codes: `tool_refused` (the application said 401/403), `tool_failed_<status>`, `tool_outcome_unknown`
   (timeout: it may have run), `tool_unreachable`.
 
+### Changes in 2.8.1
+
+- `GET …/app` also returns `toolCalling: "all" | "some" | "none"`: whether the project's models can be given tools.
+- Conversation export: each `recordedActions[]` entry may carry `outcome: { status: "done" | "failed" | "unknown",
+  message?, error?, at }`. `unknown` means a run started and never finished. It may or may not have happened.
+
+## Voice (2.9)
+
+Details: [VOICE.md](VOICE.md).
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/projects/:id/transcriptions?language=en\|ko` | the raw recording; `Content-Type: audio/webm\|ogg\|mp4\|wav…`; optional `x-audio-duration-ms` | `TranscriptionResult { text, language?, durationMs?, durationVerified, container, codec, service: { kind, location } }` |
+
+- **The text is for the user to review.** Nothing is stored and no message is sent. Send it as an ordinary message
+  (`submit`) if the user chooses to.
+- `ProjectInfo.features.voice?: VoiceInfo`:
+  - `transcription?`: service, location, maxSeconds, maxBytes, formats, and `simulatedFaults` (development only);
+  - `speech`: mode and `localVoicesOnly`.
+- `UsageReport.user.audioSeconds`.
+- **Errors:**
+  - `404 voice_not_enabled`;
+  - `413 audio_too_large`;
+  - `415 unsupported_audio` (the type is not audio, or does not match the bytes);
+  - `400 malformed_audio`;
+  - `422 audio_too_long` / `audio_too_short`;
+  - `429 transcription_busy` / `rate_limited` / `budget_exceeded`;
+  - `504 transcription_timeout`;
+  - `502 transcription_failed`;
+  - `503 transcription_unavailable`.
+  - None of them is retried by the client.
+- **Client:** `ChatClient.transcribe(bytes, { contentType, language?, durationMs?, signal? })` takes a `Blob`,
+  `ArrayBuffer` or `Uint8Array`. An abort through `signal` cancels it.
+- **CORS:** `x-audio-duration-ms` is an allowed request header.
+
 ## Legacy 1.x routes
 
 These routes are stateless. The 1.x `agentId` is used as the project id.

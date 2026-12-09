@@ -12,7 +12,7 @@ Step-by-step setup: [docs/QUICKSTART.md](https://github.com/tripleh-aiteam/chatb
 Not published to a registry yet. Install the packed tarball (from `npm run pack:check` in the repository):
 
 ```sh
-npm install ./triple-h-chatbot-2.8.0.tgz
+npm install ./triple-h-chatbot-2.9.0.tgz
 ```
 
 ## Entry points

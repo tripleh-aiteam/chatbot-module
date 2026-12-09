@@ -53,6 +53,7 @@ export async function testApp(
     queue?: AppDeps["queue"];
     lifecycle?: AppDeps["lifecycle"];
     attachments?: (dir: string) => AppDeps["attachments"];
+    transcriberFor?: AppDeps["transcriberFor"];
   } = {},
 ) {
   const storage = opts.storage ?? createMemoryStorage();
@@ -64,6 +65,7 @@ export async function testApp(
     attachments: opts.attachments ? opts.attachments(dir) : new LocalDiskAttachmentStorage(dir),
     providerFor: opts.providerFor,
     providerForConfig: opts.providerForConfig,
+    transcriberFor: opts.transcriberFor,
     logger: false,
     queue: { tickMs: 50, ...opts.queue },
     lifecycle: { autoStart: false, ...opts.lifecycle },

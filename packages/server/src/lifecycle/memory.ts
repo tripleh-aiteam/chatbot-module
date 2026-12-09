@@ -128,6 +128,7 @@ export class MemoryLifecycleStore implements LifecycleStore {
       messages: messages.map((m) => ({ ...publicMessage(m), provenance: m.provenance, sourceRefs: [...m.sourceRefs] })),
       items: this.queue.itemsSync(cid),
       queue: this.queue.stateSync(cid),
+      actionRuns: this.conversations.actionRunsSync(messages.map((m) => m.id)),
     };
   }
 

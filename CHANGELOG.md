@@ -24,6 +24,66 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.9.0] — 2026-12-09
+
+### Voice: record, check the transcript, send; read answers aloud. Also the Stage E fixes (2.8.1)
+
+Details: [docs/VOICE.md](docs/VOICE.md). Migration: [MIGRATION.md](MIGRATION.md#28---29-voice-and-the-281-tool-fixes).
+
+#### Tool calling and budgeting (2.8.1 fixes)
+- **Anthropic and Gemini now pass tools** in their own formats:
+  - Anthropic: `input_schema`, with streamed `tool_use` / `input_json_delta` joined;
+  - Gemini: `functionDeclarations` / `parametersJsonSchema`, read back from `functionCall`.
+  - Arguments that are not a JSON object are dropped, and every proposal is still sanitized and authorized.
+- **`tools: false`** on a provider entry marks a model without tool calling:
+  - it is given no tools;
+  - the prompt says so;
+  - `GET …/app` reports `toolCalling: all | some | none`.
+- **The context budget counts the whole request:**
+  - instructions and the application block;
+  - tool schemas, also per fallback in its context-window check;
+  - history, evidence, and the answer allowance (the larger of the project's and the provider's output limit).
+- **Export** includes tool proposals with their outcomes (`done`, `failed`, `unknown`) as inert records.
+
+#### Voice
+- **Server:**
+  - `voice` project config: transcription `mock` or `whisper-http` (local, or remote only with `allowRemote` and
+    never under `localOnly`), and `speech`;
+  - `POST …/transcriptions` checks identity before reading the body and recognises the container from the bytes
+    (WAV, Ogg, WebM, MP4), with size and duration limits;
+  - limits: one at a time per user, per-minute rate, project ceiling, daily audio budget;
+  - a deadline, cancel on disconnect, and usage in audio seconds (migration 011);
+  - no retries, audio in memory only, and no transcript in the logs;
+  - simulated faults, development only.
+- **Client:** `ChatClient.transcribe(...)` (headless, no browser API) and a new `@triple-h/chatbot/voice` subpath:
+  - `BrowserAudioCapture` (MediaRecorder, type negotiated at run time, one recording at a time, limits, release on
+    every exit);
+  - `BrowserSpeechPlayer`, `prepareSpeechText`, `pickVoice`.
+- **React panel and widget, `voice` prop:**
+  - a mic button, a recording bar with elapsed and maximum time, Stop recording, Discard, Transcribing… and Cancel
+    transcription;
+  - the transcript goes into the message box, never sent by itself;
+  - per-answer Read aloud / Stop speaking, and an auto-read switch (off by default);
+  - en/ko text, 44 px touch targets and reduced motion;
+  - late results dropped on switch, cancel or unmount.
+- **Embed:** `voice` option and `data-voice="on"`.
+
+#### Fixes found while testing
+- The CORS preflight did not allow `x-audio-duration-ms`, so browsers could not send recordings (found by the
+  Chrome e2e test).
+- The elapsed time reset to 0:00 just after recording started.
+- Auto-read missed answers whose id changed when they finished.
+- The audio usage write was not awaited, so a quick second recording could pass the daily audio budget.
+
+#### Review and tests
+- Review section `#voice` (project `review-voice`):
+  - 13 checks against the real API with real-format fixtures;
+  - a chat with a real or SIMULATED microphone, and manual steps.
+- Fixtures: fictional en/ko sentences spoken by Windows SAPI voices, plus the same audio recorded by Chrome
+  (`scripts/record-voice-fixtures.mjs`).
+- e2e `voice.spec.ts`: Chrome's simulated capture device, a speech stub, and a simulated permission refusal.
+- An opt-in live test (`LIVE_WHISPER_URL`) with a WER/CER rubric. It was not run: no service is available.
+
 ## [2.8.0] — 2026-12-09
 
 ### Application pages and actions: menu registry, tools, re-checks, confirmation with exact values

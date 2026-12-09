@@ -11,7 +11,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sanitizeAction, type ActionCheck, type ActionRunResult, type AppInfo, type ChatAction } from "@triple-h/chatbot/protocol";
-import { authorizeAction, needsConfirm, text, visibleMenu, visibleTools } from "../app-registry.js";
+import { authorizeAction, needsConfirm, text, toolCalling, visibleMenu, visibleTools } from "../app-registry.js";
 import { ChatError, ownerOf } from "../chat-service.js";
 import type { ProjectConfig } from "../projects.js";
 import type { ActionRun, ConversationStore } from "../storage/types.js";
@@ -52,6 +52,7 @@ export function registerActionRoutes(app: FastifyInstance, withPrincipal: Pre, d
         confirm: needsConfirm(t),
         params: Object.fromEntries(Object.entries(t.params ?? {}).map(([k, s]) => [k, { type: s.type, ...(s.description ? { description: s.description } : {}), ...(s.required ? { required: true } : {}), ...(s.enum ? { enum: s.enum } : {}) }])),
       })),
+      toolCalling: toolCalling(project),
     };
   });
 

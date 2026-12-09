@@ -106,9 +106,44 @@ export interface ProjectInfo {
     rag: boolean;
     attachments: boolean;
     persistence: PersistenceInfo;
+    /** Voice input and read-aloud (2.9). Absent when the project offers no voice. */
+    voice?: VoiceInfo;
   };
   provider: { kind: string; model?: string };
   auth: AuthInfo;
+}
+
+/** What a project offers for voice (2.9). No URLs, keys or model names. */
+export interface VoiceInfo {
+  /** Absent: no transcription (no microphone button). */
+  transcription?: {
+    /** "mock" (deterministic, no audio analysed) or "whisper-http" (a Whisper-compatible service). */
+    service: "mock" | "whisper-http";
+    /** Where recordings are sent: "local" (infrastructure the operator controls) or "remote". */
+    location: "local" | "remote";
+    maxSeconds: number;
+    maxBytes: number;
+    /** Containers and codecs the server accepts. */
+    formats: string[];
+    /** Development review only: `?fault=` simulates failures. */
+    simulatedFaults?: true;
+  };
+  /** "browser": read-aloud with the browser's own voices. localVoicesOnly: only voices the browser marks local. */
+  speech: { mode: "browser" | "off"; localVoicesOnly: boolean };
+}
+
+/** POST /v1/projects/:id/transcriptions (2.9): text for the user to review. It is never sent as a message by itself. */
+export interface TranscriptionResult {
+  text: string;
+  /** The language the service reported or was asked for. */
+  language?: string;
+  /** Measured from the container when possible. */
+  durationMs?: number;
+  /** False when the container does not allow measuring the duration (the byte limit still applied). */
+  durationVerified: boolean;
+  container: "webm" | "ogg" | "mp4" | "wav";
+  codec: string;
+  service: { kind: "mock" | "whisper-http"; location: "local" | "remote" };
 }
 
 export interface PersistenceInfo {
@@ -205,7 +240,7 @@ export interface AnsweredBy {
 /** GET /v1/projects/:id/me/usage (2.7): the caller's token use today (UTC) and the budgets that apply. */
 export interface UsageReport {
   day: string;
-  user: { requests: number; inputTokens: number; outputTokens: number };
+  user: { requests: number; inputTokens: number; outputTokens: number; /** Seconds of audio transcribed today (2.9). */ audioSeconds?: number };
   budget: { dailyTokensPerUser?: number; remainingForUser?: number };
 }
 
@@ -306,6 +341,11 @@ export interface AppInfo {
     confirm: boolean;
     params: Record<string, { type: "string" | "number" | "integer" | "boolean"; description?: string; required?: boolean; enum?: (string | number)[] }>;
   }[];
+  /**
+   * Whether the project's models can propose these as buttons (2.8.1): "all", "some" (only some models in the
+   * fallback chain), or "none" (the models only describe pages and tools in text; no buttons are proposed).
+   */
+  toolCalling: "all" | "some" | "none";
 }
 
 /** POST …/messages/:mid/actions/:index/check (2.8): the action as it may be run now, re-checked for this user. */
@@ -495,7 +535,16 @@ export interface ExportedMessage {
   citations?: ExportedCitation[];
   attachments?: ExportedAttachment[];
   /** Actions that were offered with the answer: INERT history. Importing or viewing an export never runs them. */
-  recordedActions?: { inert: true; action: ChatAction }[];
+  recordedActions?: {
+    inert: true;
+    action: ChatAction;
+    /**
+     * What happened when a SERVER tool was run (2.8.1), as recorded: "done", "failed", or "unknown" (it started but
+     * its end was not recorded, so it may or may not have happened). Absent when it was never run, and for pages and
+     * client tools (the page handles those; no outcome is recorded).
+     */
+    outcome?: { status: "done" | "failed" | "unknown"; message?: string; error?: { code: string; message: string }; at: string };
+  }[];
   /** Why an answer failed or was interrupted. */
   error?: { code: string; message: string };
 }

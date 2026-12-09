@@ -75,15 +75,15 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Navigation and UI commands, run only on click | Verified [external consumer] | `sanitizeAction`, `onAction`, `commands` |
-| Menu registry, current-page context | Verified [mock/adapter] (2.8.0) | `app.menu`, role-filtered; `context.path`/`title` in the prompt's application block. Gap: the block is not counted in the context budget |
-| Validated structured-data tools, permission checks, exact-parameter confirmation | Verified [mock/adapter] + [real local model] (2.8.0) | `app.tools` with typed parameters, unknown ones refused; confirmation dialog with every value; server tools run once with a signed assertion, against the FAKE application only. Gaps: no real application connected; anthropic/gemini adapters pass no tools |
+| Menu registry, current-page context | Verified [mock/adapter] (2.8.0, budget 2.8.1) | `app.menu`, role-filtered; `context.path`/`title` in the prompt's application block, counted in the context budget with the tool schemas |
+| Validated structured-data tools, permission checks, exact-parameter confirmation | Verified [mock/adapter] + [real local model] (2.8.0) | `app.tools` with typed parameters, unknown ones refused; confirmation dialog with every value; server tools run once with a signed assertion, against the FAKE application only. anthropic/gemini pass tools since 2.8.1 [adapter-tested]. Gap: no real application connected |
 | Re-check permission on click (restored answers too) | Verified [mock/adapter] (2.8.0) | `POST …/actions/:index/check` with the current roles, owner only |
 
 ### F. Voice (v2)
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
-| Recording, transcription, editable transcript, playback, Stop speaking | Missing in v2 | Legacy 1.x overlay only |
+| Recording, transcription, editable transcript, playback, Stop speaking | Verified [mock service] + [simulated browser device] + [real fixtures] (2.9.0) | See Stage F results. Gaps: real recognition, real microphone, Firefox/Safari recording, cloud transcription not checked |
 
 ### G. Operations
 
@@ -138,7 +138,7 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | C: files | done | 2.6.0 | see `git log --oneline` ("Stage C") |
 | D: providers | done | 2.7.0 | see `git log --oneline` ("Stage D") |
 | E: application awareness and actions | done | 2.8.0 | see `git log --oneline` ("Stage E") |
-| F: voice | next | — | — |
+| F: voice (and Stage E fixes, 2.8.1) | done | 2.9.0 | see `git log --oneline` ("Stage F") |
 
 ### Stage A results (9 Dec 2026)
 
@@ -308,3 +308,54 @@ Findings worth knowing when resuming:
   - the `anthropic` and `gemini` adapters do not pass tools yet.
 
 Next: **Stage F, voice.**
+
+### Stage F results (9 Dec 2026)
+
+Stage E gaps closed (2.8.1, checklist rows 140–143):
+- `anthropic` and `gemini` pass tools in their own formats; arguments that are not a JSON object are dropped.
+- `tools: false` marks a model without tool calling; `GET …/app` reports `toolCalling`, and the prompt says so.
+- The context budget counts instructions, the application block, tool schemas (also per fallback), history,
+  evidence and the answer allowance.
+- Export carries tool proposals with outcomes `done`, `failed` or `unknown` as inert records.
+
+Voice delivered (details in [VOICE.md](VOICE.md); checklist rows 144–153):
+- Record → transcribe → review/edit in the message box → Send through the normal queue. Nothing is sent by itself.
+- Read aloud / Stop speaking per answer; auto-read off by default.
+- **Server route:**
+  - identity is verified before the body is read;
+  - the container is recognised from the bytes (WAV, Ogg, WebM, MP4);
+  - size and duration limits;
+  - per-user single flight, rate, project ceiling and daily audio budget;
+  - deadline, cancel on disconnect, no retries;
+  - audio in memory only, no transcript in logs;
+  - usage in audio seconds (migration 011).
+- **Services:** `mock` and `whisper-http` (local, or remote only with `allowRemote` and never under `localOnly`).
+- **Clients:** React panel and widget (`voice`), embed (`voice` / `data-voice`), headless `client.transcribe`, and a
+  `@triple-h/chatbot/voice` subpath without React or server code.
+- **Review section `#voice`:** 13 checks, a real or SIMULATED microphone, and manual steps.
+
+Checks run (kinds kept apart):
+
+| Check | Kind | Result |
+|---|---|---|
+| typecheck, build | — | passed |
+| unit + integration, memory mode | [mock] + [simulated device] + [real fixtures] | 343 passed, 24 skipped (opt-in live and PostgreSQL-only tests) |
+| unit + integration, PostgreSQL (server) | [mock service] | 346 passed, 12 skipped |
+| e2e, memory and PostgreSQL storage | [simulated browser device] + speech stub | 34 passed each (includes `#voice` and `voice.spec.ts`) |
+| pack:check | — | passed (2.9.0 tarballs, `private: true`; migration 011 and `dist/voice` included; no React in `dist/voice`) |
+| external:check | [external consumer] | headless 27/27 (4 voice checks: bytes from Node, no browser API), browser 12/12 (no mic when the host leaves voice off; mic in the HTML embed with `voice: true`) |
+| Real speech recognition (`LIVE_WHISPER_URL`) | [real service] | **not run**: no Whisper-compatible service or model here; nothing was downloaded |
+| Real microphone | [real device] | **not run**: no microphone on this machine |
+| Cloud transcription / cloud tool calling | [real cloud] | **not run**: no keys or approval |
+
+Findings worth knowing when resuming:
+- **The CORS preflight did not allow `x-audio-duration-ms`**, so every real browser upload failed. The jsdom tests
+  could not see it (Node's fetch skips CORS); the Chrome e2e test found it.
+- **The audio usage write was not awaited.** On PostgreSQL, a quick second recording could pass the daily budget.
+  Now awaited.
+- **Auto-read:** a streamed answer can reach the panel already settled, with a new id. It now keys on "an answer was
+  being generated", not on turn ids.
+- **Recorded formats:** Chrome here records only WebM/Opus. The Ogg and MP4 parsers have not met a real browser
+  recording.
+
+Next: **Stage G, operations.**

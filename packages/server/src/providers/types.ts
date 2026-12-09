@@ -2,6 +2,7 @@ import type { Citation, Language } from "@triple-h/chatbot/protocol";
 import type { Principal } from "../auth/types.js";
 import type { ProjectConfig } from "../projects.js";
 import type { ToolSpec } from "../app-registry.js";
+export type { ToolSpec };
 
 export interface PromptMessage {
   role: "system" | "user" | "assistant";

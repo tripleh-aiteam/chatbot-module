@@ -28,6 +28,12 @@ export function estimateTokens(text: string): number {
   return wide + Math.ceil((text.length - wide) / 4);
 }
 
+/** Tool definitions as sent to a model (2.8.1): their JSON, plus a small per-tool overhead for the provider's framing. */
+export function estimateToolTokens(tools: readonly unknown[] | undefined): number {
+  if (!tools?.length) return 0;
+  return estimateTokens(JSON.stringify(tools)) + tools.length * 8;
+}
+
 /** The longest prefix of `text` that fits in `tokens`, cut at a word or line boundary when one is near. */
 export function cutToTokens(text: string, tokens: number): string {
   if (estimateTokens(text) <= tokens) return text;
@@ -51,6 +57,8 @@ export interface BudgetLimits {
 
 export interface BudgetInput<E extends { text: string }> {
   fixed: string[];
+  /** Tool definitions sent with the call (2.8.1); always included, counted like fixed text. */
+  tools?: readonly unknown[];
   evidence: E[];
   attachments: { name: string; text: string }[];
   history: PromptMessage[];
@@ -58,7 +66,10 @@ export interface BudgetInput<E extends { text: string }> {
 
 export interface BudgetReport {
   limits: BudgetLimits;
+  /** System rules, the application block and the user's message. */
   fixedTokens: number;
+  /** Tool definitions sent with the call (2.8.1). */
+  tools: { count: number; tokens: number };
   evidence: { given: number; cut: number; dropped: number; tokens: number };
   attachments: { given: number; cut: number; dropped: number; tokens: number };
   history: { given: number; dropped: number; tokens: number };
@@ -79,7 +90,8 @@ export class ContextTooLargeError extends Error {
 
 export function planContext<E extends { text: string }>(input: BudgetInput<E>, limits: BudgetLimits): BudgetResult<E> {
   const fixedTokens = input.fixed.reduce((n, t) => n + estimateTokens(t) + PER_MESSAGE, 0);
-  let room = limits.contextWindow - limits.answerTokens - fixedTokens;
+  const toolTokens = estimateToolTokens(input.tools);
+  let room = limits.contextWindow - limits.answerTokens - fixedTokens - toolTokens;
   if (room < 0) throw new ContextTooLargeError("The message and instructions alone do not fit the model's context window.");
 
   // evidence, best first; the last one that only partly fits is cut (with a marker) when enough of it remains
@@ -143,10 +155,11 @@ export function planContext<E extends { text: string }>(input: BudgetInput<E>, l
     report: {
       limits,
       fixedTokens,
+      tools: { count: input.tools?.length ?? 0, tokens: toolTokens },
       evidence: { given: evidence.length, cut: evCut, dropped: input.evidence.length - evidence.length, tokens: evTokens },
       attachments: { given: attachments.length, cut: atCut, dropped: input.attachments.length - attachments.length, tokens: atTokens },
       history: { given: kept.length, dropped: input.history.length - kept.length, tokens: hTokens },
-      totalTokens: fixedTokens + evTokens + atTokens + hTokens,
+      totalTokens: fixedTokens + toolTokens + evTokens + atTokens + hTokens,
     },
   };
 }

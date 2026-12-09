@@ -57,9 +57,18 @@ and its own endpoint does the work.
   user who is not an administrator is never told that an admin page or tool exists.
 - **A short block in the system prompt** that lists the same pages and tools, plus the page the user is on
   (`context.path` and `context.title`, if the host sends them).
-- Adapters that pass tools: `openai-compatible` and `ollama` (also `mock`, for tests).
-  - `anthropic` and `gemini` do not pass tools yet. With them, the chatbot answers in text and offers no tool
-    buttons.
+- Adapters that pass tools: `openai-compatible`, `ollama`, `anthropic` and `gemini` (since 2.8.1), and `mock` for
+  tests.
+  - Each uses its provider's own format: Anthropic `tools[].input_schema`, with the arguments streamed as
+    `input_json_delta` pieces; Gemini `functionDeclarations[].parametersJsonSchema`, with `functionCall` parts.
+  - Arguments that are not a JSON object are dropped. Every request is then checked like any other.
+  - Anthropic and Gemini were checked against fake servers only, with no real call.
+- **A model that cannot call tools.** Mark the provider entry `"tools": false` (an `http` provider never gets
+  tools).
+  - That model is given no tools, and the prompt tells it to point the user to the page or tool instead.
+  - `GET …/app` returns `toolCalling: "all" | "some" | "none"`, so a host can show that tools may be unavailable.
+- **Budget (2.8.1).** The tool schemas and the application block count in the context budget, and per fallback in
+  its context-window check.
 
 ## 3. From the model's request to a button
 
@@ -119,7 +128,8 @@ rules.
 - `action_runs` stores who ran the action, its status, the endpoint's short message, an error code, and the times.
   It does **not** store the parameters: they are already in the stored answer.
 - Rows are deleted with their message, through conversation deletion and retention.
-- Conversation export does **not** include run results yet.
+- **Conversation export (2.8.1)** includes each proposal and its outcome as an inert record: `done`, `failed`, or
+  `unknown` while a run never finished. It includes no parameters beyond the stored answer, and never who ran it.
 - The parameters do go to the project's own endpoint. Only declare tools whose endpoint may receive them.
 
 ## 7. API summary
@@ -141,7 +151,7 @@ Errors:
 
 ## 8. Known limits
 
-- The application block adds a few hundred tokens to the prompt. The context budget does not count them yet.
+- The application block and the tool schemas are counted in the context budget, as estimates.
 - Tools need a model that supports tool calling. Small local models may choose wrongly or not at all. Every request
   is still checked, so a wrong choice can at worst offer an allowed button the user did not want.
 - **Tested with:** fake endpoints, the mock model, and one real local model (`qwen3.5`, via

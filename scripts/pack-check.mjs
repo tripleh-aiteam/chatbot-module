@@ -121,12 +121,12 @@ function inspect(pack) {
     if (/\brequire\(["']node:|from ["']node:|\bfastify\b|\bpg-pool\b|process\.env\.DATABASE_URL/.test(code)) fail(`${tag}: embed contains server-only code`);
     if (!code.includes("TripleHChatbot")) fail(`${tag}: embed does not define window.TripleHChatbot`);
     console.log(`  embed artifact: dist/embed/chatbot-embed.js, ${(statSync(embed).size / 1024).toFixed(1)} KiB (React bundled, Shadow DOM)`);
-    for (const t of ["./client", "./protocol", "./react"]) {
+    for (const t of ["./client", "./protocol", "./react", "./voice"]) {
       const d = manifest.exports[t]?.types;
       if (!d || !existsSync(path.join(dir, d))) fail(`${tag}: no type declarations for ${t}`);
     }
-    // the headless entry points must not need React
-    for (const f of ["dist/client/index.js", "dist/protocol/index.js"]) if (/from ["']react/.test(readFileSync(path.join(dir, f), "utf8"))) fail(`${tag}: ${f} imports React`);
+    // the headless entry points (and the voice helpers, 2.9) must not need React
+    for (const f of ["dist/client/index.js", "dist/protocol/index.js", "dist/voice/index.js", "dist/voice/capture.js", "dist/voice/speech.js"]) if (/from ["']react/.test(readFileSync(path.join(dir, f), "utf8"))) fail(`${tag}: ${f} imports React`);
     if (manifest.dependencies?.react) fail(`${tag}: react must be a peer dependency, not a dependency`);
   }
   if (tag === "@triple-h/chatbot-server") {

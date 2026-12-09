@@ -657,6 +657,64 @@
           }
         ]
       }
+    },
+    {
+      "id": "review-voice",
+      "name": "Review: voice input and read-aloud",
+      "description": "Fictional. Mock model and MOCK transcription (a fixed sentence per language; no speech recognition). Simulated transcription faults (?fault=fail|slow|hang|empty) are development-only. Browser read-aloud.",
+      "greeting": {
+        "en": "Voice review. Record, check the transcript, then press Send.",
+        "ko": "음성 검토. 녹음하고, 변환된 텍스트를 확인한 뒤 보내기를 누르세요."
+      },
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 40,
+        "faults": true
+      },
+      "rag": {
+        "kind": "none"
+      },
+      "attachments": {
+        "enabled": false
+      },
+      "rateLimitPerMinute": 1000,
+      "queue": {
+        "maxPending": 10
+      },
+      "voice": {
+        "transcription": {
+          "kind": "mock",
+          "delayMs": 600,
+          "faults": true,
+          "maxSeconds": 30,
+          "timeoutMs": 3000,
+          "perUserPerMinute": 60
+        },
+        "speech": {
+          "mode": "browser"
+        }
+      }
     }
   ]
 }

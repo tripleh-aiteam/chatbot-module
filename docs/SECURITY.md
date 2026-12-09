@@ -287,6 +287,30 @@ Details: [FILES.md](FILES.md).
   - `location` must say whether images leave the machine or network.
 - **Knowledge from a file** uses only the caller's own attachment, and the result is private unless shared.
 
+## 5d. Voice (2.9)
+
+- **Identity is checked before the recording is read.** The body is parsed only for this route, as bytes.
+- **Content checks:**
+  - the container is recognised from the bytes and must match the declared type (WAV, Ogg, WebM, MP4; audio
+    only);
+  - size, duration, per-user concurrency, rate, project ceiling and daily audio budget are enforced on the server.
+- **Services:**
+  - the address, model and key stay on the server; keys only as `env:` / `file:`;
+  - a remote service needs `allowRemote: true`, and is refused under `providerPolicy.localOnly`;
+  - there is no fallback from a local to a remote service.
+- **No automatic retry.** A cancelled request is aborted; a request the service already received may still be
+  processed there, and this is stated.
+- **Audio** stays in memory for one request; it is not written to disk, the database, logs or backups. **Logs** have
+  no transcript text, only a character count.
+- **Simulated faults** (`voice.transcription.faults`) are refused when `CHATBOT_ENV=production`.
+- **Browser:**
+  - the microphone is asked for only from a click;
+  - one recording at a time;
+  - tracks are stopped on stop, cancel, `pagehide`, unmount and account or conversation switches;
+  - late transcripts are dropped.
+- **Read-aloud** text goes to the browser's speech engine, which may use an online service. Use
+  `localVoicesOnly` or `mode: "off"` for strict local-only deployments.
+
 ## 6. Development keys
 
 `npm run auth:dev-setup` is the only way to create the review pages' keys. Nothing is generated at startup.
