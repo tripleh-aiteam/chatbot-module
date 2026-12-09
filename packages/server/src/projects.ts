@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolveSecret } from "./config.js";
+import { validateOcr, type OcrConfig } from "./attachments/ocr.js";
 import type { PersistenceInfo, ProjectInfo } from "@triple-h/chatbot/protocol";
 
 /**
@@ -156,7 +157,18 @@ export interface ProjectConfig {
   allowedOrigins: string[];
   provider: ProviderConfig;
   rag: RagConfig;
-  attachments?: { enabled: boolean; allowedTypes?: string[] };
+  /**
+   * File uploads. `allowedTypes` defaults to text, PDF, DOCX, XLSX, PPTX and PNG/JPEG/WebP. `maxChars` (default 20000,
+   * 1000–200000): most characters of one file given to the model. `pdf`: reading limits. `ocr`: optional OCR service
+   * for images (off by default; see docs/FILES.md).
+   */
+  attachments?: {
+    enabled: boolean;
+    allowedTypes?: string[];
+    maxChars?: number;
+    pdf?: { timeoutMs?: number; maxPages?: number };
+    ocr?: OcrConfig;
+  };
   /** Required. See AuthConfig. */
   auth: AuthConfig;
   knowledge?: KnowledgePolicy;
@@ -258,6 +270,9 @@ function resolveUrlRefs(p: ProjectConfig): ProjectConfig {
   const out = { ...p };
   if (p.rag?.kind === "http") out.rag = { ...p.rag, url: fix(p.rag.url, "rag.url")!, accessCheckUrl: fix(p.rag.accessCheckUrl, "rag.accessCheckUrl") };
   if (p.provider?.kind === "http") out.provider = { ...p.provider, url: fix(p.provider.url, "provider.url")! };
+  if (p.attachments?.ocr && typeof p.attachments.ocr === "object") {
+    out.attachments = { ...p.attachments, ocr: { ...p.attachments.ocr, url: fix(p.attachments.ocr.url, "attachments.ocr.url")! } };
+  }
   return out;
 }
 
@@ -283,9 +298,27 @@ function validateProject(p: ProjectConfig): void {
   }
   validateRetention(p, where);
   validateContext(p, where);
+  validateAttachments(p, where);
   if (!p.rag || !["none", "builtin", "http"].includes(p.rag.kind)) throw new Error(`${where}: rag.kind must be none, builtin or http`);
   if (p.rag.kind === "http" && !p.rag.url) throw new Error(`${where}: rag.url is required for http`);
   validateAuth(p, where);
+}
+
+function validateAttachments(p: ProjectConfig, where: string): void {
+  const a = p.attachments;
+  if (a === undefined) return;
+  const int = (v: unknown, min: number, max: number) => v === undefined || (Number.isInteger(v) && (v as number) >= min && (v as number) <= max);
+  if (!a || typeof a !== "object" || typeof a.enabled !== "boolean") throw new Error(`${where}: attachments.enabled must be true or false`);
+  if (a.allowedTypes !== undefined && (!Array.isArray(a.allowedTypes) || !a.allowedTypes.every((t) => typeof t === "string"))) {
+    throw new Error(`${where}: attachments.allowedTypes must be a list of content types`);
+  }
+  if (!int(a.maxChars, 1000, 200_000)) throw new Error(`${where}: attachments.maxChars must be an integer from 1000 to 200000`);
+  if (a.pdf !== undefined) {
+    if (!a.pdf || typeof a.pdf !== "object") throw new Error(`${where}: attachments.pdf must be an object`);
+    if (!int(a.pdf.timeoutMs, 1000, 120_000)) throw new Error(`${where}: attachments.pdf.timeoutMs must be an integer from 1000 to 120000`);
+    if (!int(a.pdf.maxPages, 1, 2000)) throw new Error(`${where}: attachments.pdf.maxPages must be an integer from 1 to 2000`);
+  }
+  validateOcr(a.ocr, where);
 }
 
 function validateContext(p: ProjectConfig, where: string): void {

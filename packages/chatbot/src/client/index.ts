@@ -448,8 +448,17 @@ export class ChatClient {
     return this.json(this.projectPath(`/documents/${encodeURIComponent(id)}`));
   }
 
-  /** Add or replace one of YOUR documents. New documents are private unless you ask (and may) share them. */
-  addDocument(doc: { sourceId?: string; title: string; text: string; url?: string; effectiveAt?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] }): Promise<DocumentInfo> {
+  /**
+   * Add or replace one of YOUR documents. New documents are private unless you ask (and may) share them.
+   * Give `text`, or (2.6) `attachmentId` of a file you uploaded: the server reads the file again (PDF pages, DOCX
+   * headings, sheets, slides) and the title defaults to the file name.
+   */
+  addDocument(
+    doc: { sourceId?: string; url?: string; effectiveAt?: string; visibility?: DocumentVisibility; users?: string[]; groups?: string[] } & (
+      | { title: string; text: string; attachmentId?: never }
+      | { title?: string; attachmentId: string; text?: never }
+    ),
+  ): Promise<DocumentInfo> {
     return this.json(this.projectPath("/documents"), { method: "POST", body: JSON.stringify(doc) });
   }
 

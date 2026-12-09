@@ -10,6 +10,7 @@ import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatClient, ChatbotError, checkCitations } from "@triple-h/chatbot/client";
 import { ChatPanel, ChatWidget, parseMarkdown, type ChatTheme } from "@triple-h/chatbot/react";
+import { TINY_PNG, makeDocx, makePdf, makePptx, makeXlsx } from "../../../packages/server/test/fixtures/files";
 
 const API = (import.meta.env.VITE_CHATBOT_API_URL ?? "http://127.0.0.1:4311").replace(/\/$/, "");
 const IDP = (import.meta.env.VITE_DEV_IDP_URL ?? "").replace(/\/$/, "");
@@ -1071,6 +1072,101 @@ const RAG: Check[] = [
   },
 ];
 
+// ------------------------------------------------------------------------------------------------ reading files (2.6)
+const FP = "review-files";
+const fc = (user: User = "alice") => new ChatClient({ baseUrl: API, projectId: FP, getToken: () => token(user) });
+const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const fileOf = (bytes: Uint8Array, name: string, type: string) => new File([bytes as BlobPart], name, { type });
+const readingOf = (r: { reading?: { status: string; reason?: string; pages?: number; format?: string; ocr?: string } }) => JSON.stringify(r.reading ?? null);
+
+const FILES: Check[] = [
+  {
+    id: "files-pdf",
+    title: "A two-page PDF is read page by page, and knowledge made from it cites page 2",
+    expect: "reading status read, 2 pages; a search for a page-2 fact returns page 2",
+    run: async () => {
+      const tag = `pdf${RUN}`;
+      const ref = await fc().uploadAttachment(fileOf(makePdf([[`Brightleaf catalogue ${tag}`], [`Model Q-77 ${tag} costs 31 fictional coins`]]), `catalogue-${tag}.pdf`, "application/pdf"));
+      const doc = await fc().addDocument({ attachmentId: ref.id });
+      const hit = (await fc().search(`Q-77 ${tag} coins`)).find((c) => c.sourceId === doc.sourceId);
+      return ok(ref.reading?.status === "read" && ref.reading.pages === 2 && hit?.location?.page === 2, `upload ${readingOf(ref)}; document "${doc.title}"; hit page ${hit?.location?.page ?? "none"}`);
+    },
+  },
+  {
+    id: "files-office",
+    title: "Word, Excel and PowerPoint files are read; Word headings and Excel sheets become sections",
+    expect: "all three read; a search finds the Word passage under its heading and the sheet by name",
+    run: async () => {
+      const tag = `off${RUN}`;
+      const docx = await fc().uploadAttachment(fileOf(makeDocx([{ heading: 1, text: `Care guide ${tag}` }, { heading: 2, text: "Descaling" }, { text: `Descale ${tag} every four weeks.` }]), "care.docx", DOCX_TYPE));
+      const xlsx = await fc().uploadAttachment(fileOf(makeXlsx([{ name: `Prices ${tag}`, rows: [["Model", "Price"], ["K-300", 89000]] }]), "prices.xlsx", XLSX_TYPE));
+      const pptx = await fc().uploadAttachment(fileOf(makePptx([["Launch plan"], [`Timeline ${tag}`]]), "plan.pptx", PPTX_TYPE));
+      const d1 = await fc().addDocument({ attachmentId: docx.id });
+      const d2 = await fc().addDocument({ attachmentId: xlsx.id });
+      const h1 = (await fc().search(`Descale ${tag} weeks`)).find((c) => c.sourceId === d1.sourceId);
+      const h2 = (await fc().search(`K-300 price ${tag}`)).find((c) => c.sourceId === d2.sourceId);
+      const read = [docx, xlsx, pptx].every((r) => r.reading?.status === "read");
+      return ok(
+        read && pptx.reading?.pages === 2 && !!h1?.location?.section?.endsWith("Descaling") && !!h2?.location?.section?.includes(`Prices ${tag}`),
+        `docx ${readingOf(docx)}; xlsx ${readingOf(xlsx)}; pptx ${readingOf(pptx)}; word section "${h1?.location?.section ?? "none"}"; sheet section "${h2?.location?.section ?? "none"}"`,
+      );
+    },
+  },
+  {
+    id: "files-mismatch",
+    title: "A file that is not what it claims is refused and not stored",
+    expect: "415 type_mismatch for text renamed to .pdf",
+    run: async () => {
+      try {
+        await fc().uploadAttachment(fileOf(new TextEncoder().encode("MZ fictional program, not a PDF"), "invoice.pdf", "application/pdf"));
+        return ok(false, "the upload was accepted");
+      } catch (e) {
+        const err = e as ChatbotError;
+        return ok(err.status === 415 && err.code === "type_mismatch", `${err.status} ${err.code}`);
+      }
+    },
+  },
+  {
+    id: "files-unreadable",
+    title: "A password-protected PDF and a PDF without text are stored but reported as not read",
+    expect: "failed/encrypted and not_read/no_text; neither can become knowledge (422)",
+    run: async () => {
+      const enc = await fc().uploadAttachment(fileOf(makePdf([["secret"]], { encrypt: true }), "locked.pdf", "application/pdf"));
+      const scan = await fc().uploadAttachment(fileOf(makePdf([[], []]), "scan.pdf", "application/pdf"));
+      const s1 = await statusOf(fc().addDocument({ attachmentId: enc.id }));
+      const s2 = await statusOf(fc().addDocument({ attachmentId: scan.id }));
+      return ok(
+        enc.reading?.status === "failed" && enc.reading.reason === "encrypted" && scan.reading?.status === "not_read" && scan.reading.reason === "no_text" && s1 === 422 && s2 === 422,
+        `locked ${readingOf(enc)} -> ${s1}; scan ${readingOf(scan)} -> ${s2}`,
+      );
+    },
+  },
+  {
+    id: "files-ocr",
+    title: "An image goes to the project's OCR service (here the FAKE upstream, declared local)",
+    expect: "reading read with ocr=local",
+    run: async () => {
+      const ref = await fc().uploadAttachment(fileOf(TINY_PNG, "receipt.png", "image/png"));
+      return ok(ref.reading?.status === "read" && ref.reading.ocr === "local", readingOf(ref));
+    },
+  },
+  {
+    id: "files-private",
+    title: "Only the uploader can turn an upload into knowledge, and the result stays private",
+    expect: "Bob -> 404 for Alice's attachment; Bob finds none of Alice's file passages",
+    run: async () => {
+      const tag = `prv${RUN}`;
+      const ref = await fc().uploadAttachment(fileOf(makePdf([[`Private memo ${tag}: the code is 4471`]]), "memo.pdf", "application/pdf"));
+      const doc = await fc().addDocument({ attachmentId: ref.id });
+      const bob = await statusOf(fc("bob").addDocument({ attachmentId: ref.id }));
+      const leaked = (await fc("bob").search(`memo ${tag} code`)).filter((c) => c.sourceId === doc.sourceId).length;
+      return ok(doc.visibility === "private" && bob === 404 && leaked === 0, `visibility ${doc.visibility}; Bob from Alice's upload -> ${bob}; Alice's passages in Bob's search: ${leaked}`);
+    },
+  },
+];
+
 const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; chat?: { project: string; persist?: boolean } }[] = [
   {
     id: "auth",
@@ -1145,6 +1241,19 @@ const SECTIONS: { id: string; title: string; intro: ReactNode; checks: Check[]; 
     ),
     checks: RAG,
     chat: { project: RP, persist: true },
+  },
+  {
+    id: "files",
+    title: "11. Reading files: PDF, Word, Excel, PowerPoint, images",
+    intro: (
+      <>
+        Project <code>review-files</code>, mock model and mock embedder. The checks build small <strong>fictional</strong> files in the browser and upload them as
+        Alice. Each attachment reports how it was read. Images go to the FAKE upstream's <code>/ocr</code>, which returns the same fictional text for every image
+        (no real recognition). Attach your own file in the chat below to see its status on the chip.
+      </>
+    ),
+    checks: FILES,
+    chat: { project: FP, persist: true },
   },
 ];
 
@@ -1406,7 +1515,7 @@ function Review() {
   }, []);
   return (
     <main style={{ maxWidth: 1100, margin: "0 auto", padding: 20, fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif", color: "#1A1D23" }}>
-      <h1 style={{ marginBottom: 4 }}>2.5 security, queue, data lifecycle, chat UI and knowledge review</h1>
+      <h1 style={{ marginBottom: 4 }}>2.6 security, queue, data lifecycle, chat UI, knowledge and file review</h1>
       <p style={{ marginTop: 0 }}>
         <strong>Local development page.</strong> Users are fictional. Sign-in tokens are real JWTs signed by the local development identity provider and verified by the
         real API. Upstream search in section 5 is a <strong>FAKE</strong> service.

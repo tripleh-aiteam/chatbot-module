@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { TINY_PNG, makePdf } from "../packages/server/test/fixtures/files";
 
 // The local review sections run against the REAL API with fictional users signed by the dev IdP.
 // Needs development keys (`npm run auth:dev-setup`); the Playwright web server runs it with --if-missing.
-const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts", "rag"];
+const SECTIONS = ["auth", "isolation", "documents", "revocation", "adapter", "queue", "lifecycle", "messages", "layouts", "rag", "files"];
 
 for (const id of SECTIONS) {
   test(`review page: every ${id} check passes against the real API`, async ({ page }) => {
@@ -170,6 +171,33 @@ test("messages UI: Markdown answer, edit as a branch, open the original (fiction
   // the list shows both, the branch marked
   await panel.getByTestId("chatbot-conversations-toggle").click();
   await expect(panel.getByTestId("chatbot-conversation-item").filter({ hasText: "↳" })).not.toHaveCount(0);
+});
+
+test("files UI: each attached file shows how it was read; a mismatched file is refused (fictional files)", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/review.html#files");
+  const section = page.getByTestId("review-files");
+  await section.locator("summary").first().click();
+  const panel = section.getByTestId("chatbot-panel");
+  const file = panel.getByTestId("chatbot-file");
+  await file.setInputFiles({ name: "guide.pdf", mimeType: "application/pdf", buffer: Buffer.from(makePdf([["Kettle guide"], ["Descale monthly"]])) });
+  const chips = panel.getByTestId("chatbot-attachment");
+  await expect(chips).toHaveCount(1, { timeout: 20_000 });
+  await expect(chips.first()).toHaveAttribute("data-reading", "read");
+  await expect(chips.first().getByTestId("chatbot-attachment-reading")).toContainText("2 pages read");
+  await file.setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(TINY_PNG) });
+  await expect(chips).toHaveCount(2, { timeout: 20_000 });
+  await expect(chips.nth(1)).toHaveAttribute("data-reading", "read"); // FAKE OCR (declared local) for the review project
+  await file.setInputFiles({ name: "fake.pdf", mimeType: "application/pdf", buffer: Buffer.from("MZ not a PDF") });
+  await expect(panel.getByRole("alert")).toContainText("does not match its type", { timeout: 20_000 });
+  await expect(chips).toHaveCount(2);
+  // send with the readable PDF; the answer completes and the sent message lists the file
+  await chips.nth(1).getByRole("button").click();
+  const input = panel.getByTestId("chatbot-input");
+  await input.fill("What does the guide say?");
+  await input.press("Enter");
+  await expect(panel.getByTestId("chatbot-turn-assistant").last()).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(panel.getByTestId("chatbot-turn-user").last()).toContainText("guide.pdf");
 });
 
 test("layouts: the widget opens full screen on a phone-sized viewport", async ({ page }) => {

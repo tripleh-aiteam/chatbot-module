@@ -224,6 +224,46 @@ export interface AttachmentRef {
   sizeBytes: number;
   /** True when the server extracted text from the file and can use it as context. */
   textExtracted?: boolean;
+  /** How the file was read (2.6). Absent for files uploaded before 2.6. */
+  reading?: AttachmentReading;
+}
+
+/**
+ * Why a file was not (fully) read (2.6):
+ * - no_text: the file has no text layer (for example a scanned PDF) or is empty;
+ * - ocr_not_configured: an image, and the project has no OCR service;
+ * - unsupported_type: a type the server stores but does not read;
+ * - unsupported_format: a variant the reader does not handle (for example ZIP64);
+ * - encrypted: password-protected; corrupt: damaged or not what it claims;
+ * - too_large: past a size or memory limit; timeout: reading took too long; ocr_failed: the OCR service failed.
+ */
+export type ReadingReason =
+  | "no_text"
+  | "ocr_not_configured"
+  | "unsupported_type"
+  | "unsupported_format"
+  | "encrypted"
+  | "corrupt"
+  | "too_large"
+  | "timeout"
+  | "ocr_failed";
+
+export interface AttachmentReading {
+  /** read: text is available (maybe truncated). not_read: nothing to read or no reader. failed: the file could not be read. */
+  status: "read" | "not_read" | "failed";
+  reason?: ReadingReason;
+  /** text, pdf, docx, xlsx, pptx, image or other. */
+  format?: string;
+  /** Pages (PDF) or slides (PPTX) in the file. */
+  pages?: number;
+  /** Pages read when fewer than `pages` (page limit or character limit). */
+  pagesRead?: number;
+  /** Characters kept for the model. */
+  chars?: number;
+  /** True when only the first part of the file is used. */
+  truncated?: boolean;
+  /** Set when OCR produced the text: where the OCR service runs, as the project config states. */
+  ocr?: "local" | "remote";
 }
 
 /**

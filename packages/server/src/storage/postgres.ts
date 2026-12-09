@@ -191,9 +191,9 @@ export class PostgresConversationStore implements ConversationStore {
 
   async saveAttachment(a: StoredAttachment): Promise<void> {
     await this.pool.query(
-      `INSERT INTO attachments (id, tenant_id, project_id, user_id, name, content_type, size_bytes, storage_key, extracted_text)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [a.id, a.tenantId, a.projectId, a.userId, a.name, a.contentType, a.sizeBytes, a.storageKey, a.extractedText ?? null],
+      `INSERT INTO attachments (id, tenant_id, project_id, user_id, name, content_type, size_bytes, storage_key, extracted_text, reading)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [a.id, a.tenantId, a.projectId, a.userId, a.name, a.contentType, a.sizeBytes, a.storageKey, a.extractedText ?? null, a.reading ? JSON.stringify(a.reading) : null],
     );
   }
 
@@ -482,5 +482,6 @@ function toAttachment(r: any): StoredAttachment {
     storageKey: r.storage_key,
     extractedText: r.extracted_text ?? undefined,
     textExtracted: !!r.extracted_text,
+    ...(r.reading ? { reading: r.reading } : {}),
   };
 }

@@ -16,7 +16,8 @@ import {
   type StreamEvent,
 } from "@triple-h/chatbot/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { DEFAULT_ALLOWED_TYPES, extractText, safeDisplayName, type AttachmentStorage } from "./attachments/index.js";
+import { DEFAULT_ALLOWED_TYPES, MAX_EXTRACTED_CHARS, contentMismatch, readAttachment, safeDisplayName, type AttachmentStorage, type ReadResult } from "./attachments/index.js";
+import { httpOcr } from "./attachments/ocr.js";
 import { assertAuthPolicy, AuthError, Authenticator, type AuthPolicy } from "./auth/index.js";
 import { toIdentity, type Principal } from "./auth/types.js";
 import { ChatError, ChatService, ownerOf, titleFrom, validateMessage } from "./chat-service.js";
@@ -396,6 +397,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
   });
 
+  /** Reads a file with the project's limits and OCR service. Logs the outcome (never the text). */
+  const readFor = async (project: ProjectConfig, contentType: string, name: string, bytes: Buffer, maxChars: number): Promise<ReadResult> => {
+    const cfg = project.attachments;
+    const result = await readAttachment(contentType, name, bytes, { maxChars, ocr: cfg?.ocr ? httpOcr(cfg.ocr) : undefined, pdf: cfg?.pdf });
+    const r = result.reading;
+    if (r.status !== "read" || r.ocr) app.log.info({ project: project.id, format: r.format, status: r.status, reason: r.reason, ocr: r.ocr }, "attachment reading");
+    return result;
+  };
+
   app.post<P>("/v1/projects/:projectId/attachments", { preHandler: withPrincipal }, async (req, reply) => {
     const project = req.project!;
     const principal = req.principal!;
@@ -412,9 +422,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const bytes = await file.toBuffer(); // throws 413 when larger than the limit
     const id = randomUUID();
     const name = safeDisplayName(file.filename || "file");
+    const mismatch = contentMismatch(contentType, name, bytes);
+    if (mismatch) return sendError(reply, 415, "type_mismatch", `This file is not a valid ${contentType.split(";")[0]}: ${mismatch}.`);
+    const read = await readFor(project, contentType, name, bytes, project.attachments.maxChars ?? MAX_EXTRACTED_CHARS);
     const storageKey = `${project.id}/${id}`;
     await deps.attachments.put(storageKey, bytes);
-    const extractedText = extractText(contentType, name, bytes);
+    const extractedText = read.text;
     const stored = {
       id,
       tenantId: principal.tenantId,
@@ -426,6 +439,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       storageKey,
       extractedText,
       textExtracted: !!extractedText,
+      reading: read.reading,
     };
     await deps.storage.conversations.saveAttachment(stored);
     reply.code(201);
@@ -448,11 +462,28 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return true;
   };
 
-  type DocBody = { sourceId?: string; title?: string; text?: string; url?: string; effectiveAt?: unknown; visibility?: unknown; users?: unknown; groups?: unknown };
+  type DocBody = { sourceId?: string; title?: string; text?: string; attachmentId?: unknown; url?: string; effectiveAt?: unknown; visibility?: unknown; users?: unknown; groups?: unknown };
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   app.post<P & { Body: DocBody }>("/v1/projects/:projectId/documents", { preHandler: withPrincipal }, async (req, reply) => {
     if (!builtinOnly(req, reply) || !browserManagementAllowed(req, reply)) return reply;
-    const { title, text, url } = req.body ?? {};
-    if (typeof title !== "string" || !title.trim() || typeof text !== "string" || !text.trim()) return sendError(reply, 400, "invalid_document", "title and text are required.");
+    const { url } = req.body ?? {};
+    let { title, text } = req.body ?? {};
+    const attachmentId = req.body?.attachmentId;
+    if (attachmentId !== undefined) {
+      // Knowledge from a file the caller uploaded (2.6): read again from the stored bytes, with the document limit.
+      if (text !== undefined) return sendError(reply, 400, "invalid_document", "Send either text or attachmentId, not both.");
+      if (typeof attachmentId !== "string" || !UUID.test(attachmentId)) return sendError(reply, 400, "invalid_document", "attachmentId must be an attachment id.");
+      const [att] = await deps.storage.conversations.getAttachments(ownerOf(req.principal!), [attachmentId]);
+      if (!att) return sendError(reply, 404, "attachment_not_found", "No attachment with this id was uploaded by you in this project.");
+      const read = await readFor(req.project!, att.contentType, att.name, await deps.attachments.get(att.storageKey), 200_000);
+      if (!read.text) {
+        return sendError(reply, 422, "attachment_not_readable", `No text could be read from this file (${read.reading.reason ?? read.reading.status}).`);
+      }
+      if (read.reading.truncated) return sendError(reply, 413, "document_too_large", "The file's text is longer than 200,000 characters or pages; split it.");
+      text = read.text;
+      if (title === undefined) title = att.name;
+    }
+    if (typeof title !== "string" || !title.trim() || typeof text !== "string" || !text.trim()) return sendError(reply, 400, "invalid_document", "title and text (or attachmentId) are required.");
     if (text.length > 200_000) return sendError(reply, 413, "document_too_large", "text is longer than 200,000 characters; split it.");
     const effectiveAt = req.body.effectiveAt;
     if (effectiveAt !== undefined && !validDate(effectiveAt)) return sendError(reply, 400, "invalid_effective_at", "effectiveAt must be a date like 2026-01-31.");

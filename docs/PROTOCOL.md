@@ -40,7 +40,7 @@ Every path is relative to the backend's base URL.
 | `POST /v1/projects/:id/chat` | `ChatRequest` | `ChatResponse { conversationId, message, actions? }`. Goes through the queue; `409 conversation_paused` when the conversation is paused. |
 | `POST /v1/projects/:id/chat/stream` | `ChatRequest` | `text/event-stream` of the events below. Goes through the queue (first event `queued`). Closing it does **not** stop the answer. |
 | *queue endpoints* | | see [Message queue](#message-queue-22) below |
-| `POST /v1/projects/:id/attachments` | multipart, field `file` | `201 AttachmentRef { id, name, contentType, sizeBytes, textExtracted }` |
+| `POST /v1/projects/:id/attachments` | multipart, field `file` | `201 AttachmentRef { id, name, contentType, sizeBytes, textExtracted, reading? }`. `reading` (2.6): `{ status: read\|not_read\|failed, reason?, format?, pages?, pagesRead?, chars?, truncated?, ocr? }` (see FILES.md). `415 type_not_allowed`, `415 type_mismatch` (bytes do not match the type; not stored), `413` over the size limit. |
 | `POST /v1/projects/:id/documents` | `{ sourceId?, title, text, url?, visibility?, users?, groups? }` | `201 DocumentInfo`. Private unless `visibility` says otherwise and the caller may share. The source id is scoped to the caller's namespace. Built-in RAG only; browsers need `allowBrowserIngest`. |
 | `GET /v1/projects/:id/documents` | — | `{ documents: DocumentInfo[] }`: only what the caller may read |
 | `GET /v1/projects/:id/documents/:docId` | — | `DocumentInfo` with `preview`; access is re-checked on every open (404 otherwise) |

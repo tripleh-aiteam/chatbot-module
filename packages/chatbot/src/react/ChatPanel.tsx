@@ -207,7 +207,7 @@ export function ChatPanel(props: ChatPanelProps) {
       const ref = await chat.upload(file);
       setPending((p) => [...p, ref]);
     } catch (e) {
-      setUploadError((e as Error).message);
+      setUploadError((e as { code?: string }).code === "type_mismatch" ? t.typeMismatch : (e as Error).message);
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -516,8 +516,19 @@ export function ChatPanel(props: ChatPanelProps) {
           {(pending.length > 0 || uploading || uploadError) && (
             <div style={{ padding: "6px 14px", display: "flex", flexWrap: "wrap", gap: 6, borderTop: "1px solid var(--thcb-border)" }}>
               {pending.map((a) => (
-                <span key={a.id} className="thcb-chip">
-                  📎 {a.name}{" "}
+                <span
+                  key={a.id}
+                  className={`thcb-chip${a.reading && a.reading.status !== "read" ? " thcb-chip-warn" : ""}`}
+                  data-testid="chatbot-attachment"
+                  data-reading={a.reading?.status ?? "unknown"}
+                  data-reason={a.reading?.reason}
+                >
+                  📎 {a.name}
+                  {a.reading && (
+                    <span data-testid="chatbot-attachment-reading" style={{ opacity: 0.75, marginInlineStart: 4 }}>
+                      · {t.fileReading(a.reading)}
+                    </span>
+                  )}{" "}
                   <button type="button" className="thcb-link" style={{ textDecoration: "none" }} aria-label={`${t.remove} ${a.name}`} onClick={() => setPending((p) => p.filter((x) => x.id !== a.id))}>
                     ×
                   </button>
@@ -762,7 +773,16 @@ function TurnView(p: TurnProps) {
         <div className={`thcb-bubble ${mine ? "thcb-bubble-user" : "thcb-bubble-assistant"}`} data-testid="chatbot-message-text">
           {turn.text ? body : streaming ? <span className="thcb-muted">{t.streaming}</span> : ""}
           {streaming && turn.text && <span className="thcb-cursor" aria-hidden />}
-          {turn.attachments?.length ? <div style={{ fontSize: 12, opacity: 0.8 }}>{turn.attachments.map((a) => `📎 ${a.name}`).join("  ")}</div> : null}
+          {turn.attachments?.length ? (
+            <div style={{ fontSize: 12, opacity: 0.8 }}>
+              {turn.attachments.map((a) => (
+                <span key={a.id} title={a.reading ? t.fileReading(a.reading) : undefined} style={{ marginInlineEnd: 8 }}>
+                  📎 {a.name}
+                  {a.reading && a.reading.status !== "read" ? ` (${t.fileReading(a.reading)})` : ""}
+                </span>
+              ))}
+            </div>
+          ) : null}
           {turn.status === "cancelled" && <div style={{ fontSize: 12, opacity: 0.7 }}>{t.stopped}</div>}
           {turn.status === "interrupted" && <div style={{ fontSize: 12, color: "var(--thcb-warning)" }}>{t.interrupted}</div>}
           {turn.status === "error" && (

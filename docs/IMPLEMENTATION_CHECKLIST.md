@@ -214,6 +214,21 @@ Semantics: [RAG.md](RAG.md). Server tests run in memory **and** PostgreSQL mode 
 | 109 | Evaluation set: dev and held-out, en/ko, answerable, unanswerable, permission, conflict, follow-up; separate retrieval and answer metrics | `eval/rag`, `npm run eval:rag` | `rag-eval.test.ts` (mock); bge-m3 and snowflake-arctic-embed2 runs **[Real-local-model-tested]** | ✅ |
 | 110 | Local review `#rag` | `review.tsx`, project `review-rag` | e2e `review.spec.ts` | ✅ |
 
+## 2.6.0: reading files (Stage C)
+
+Semantics: [FILES.md](FILES.md).
+
+| # | Requirement | Where | Evidence | Status |
+|---|---|---|---|---|
+| 111 | PDF text by page, off the server thread, with deadline and heap limit | `attachments/pdf.ts` (unpdf in a worker) | `files.test.ts` "PDF reader"; real-tool PDF (Chrome, en/ko) | ✅ |
+| 112 | DOCX (headings, tables), XLSX (sheets, dates), PPTX (slides) | `attachments/office.ts`, `attachments/zip.ts` | `files.test.ts` "Office readers"; python-docx and openpyxl files | ✅ |
+| 113 | ZIP bomb, encryption and entity-expansion safety | `zip.ts` limits, `decodeXml` | "refuses ZIP bombs…"; "an entity declaration … is not expanded" | ✅ |
+| 114 | Content check against the claimed type | `contentMismatch`, upload route | "content check"; API "a file whose bytes do not match…"; review `files-mismatch` | ✅ |
+| 115 | Reading status, reasons and truncation, shown to people and the model | `readAttachment`, `AttachmentRef.reading`, migration 008, chips | `files.test.ts` "readAttachment"; `strings.test.ts`; e2e "files UI" | ✅ |
+| 116 | Page and section locations for knowledge made from files | `POST …/documents { attachmentId }`, form feeds → `chunkDocument` | API "knowledge from an uploaded PDF keeps page locations"; review `files-pdf`, `files-office` | ✅ |
+| 117 | OCR hook, off by default, with a declared location | `attachments/ocr.ts`, `attachments.ocr` | fake local OCR server in `files.test.ts`; review `files-ocr` (FAKE upstream) | ⚠️ [Adapter-tested] only; no real OCR engine tested |
+| 118 | Local review `#files` | `review.tsx`, project `review-files` | e2e `review.spec.ts` | ✅ |
+
 ## Product backlog against the original requirements
 
 Status: **verified** (checked by tests or the external check) · **partial** (works with a stated gap) · **missing** ·
@@ -245,7 +260,7 @@ Status: **verified** (checked by tests or the external check) · **partial** (wo
 4. **User-level data requests:** export or delete all of one user's conversations at once; admin deletion.
 
 **P2**
-5. **Attachments:** PDF and Office text extraction, images for vision-capable models, antivirus hook.
+5. **Attachments:** ~~PDF and Office text extraction~~ (done in 2.6.0); images for vision-capable models, antivirus hook.
 6. **Provider fallback** with eligibility and cooldown, and token or cost budgets.
 7. ~~**RAG quality:** context token budget, retrieval evaluation set.~~ Done in 2.5.0.
 8. **Operations:** admin API/UI for paused conversations; container image for the server.

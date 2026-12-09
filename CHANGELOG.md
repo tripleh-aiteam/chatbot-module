@@ -24,6 +24,35 @@ break them are **major-version bumps** with deprecation warnings:
 - Backend endpoints: `POST /chatbot/talk`, `POST /chatbot/transcribe`, `POST /chatbot/perceive`, `POST /chatbot/proactive/emit`, `GET /chatbot/health`, `GET /chatbot/skill-suggestions`, `GET /chatbot/version`
 - Window globals: `window.__chatbotPush`, `window.__chatbotPerceive`
 
+## [2.6.0] — 2026-12-09
+
+### Reading files: PDF, Word, Excel, PowerPoint, OCR hook
+
+Details: [docs/FILES.md](docs/FILES.md).
+
+#### Server
+- **PDF** through unpdf (PDF.js) in a worker thread with a deadline and heap limit; pages kept apart (form feeds), so
+  the model sees `[page n]` and knowledge passages know their page. Password-protected, damaged, slow and text-less
+  PDFs are reported, never fatal.
+- **DOCX, XLSX, PPTX** with a built-in ZIP reader (limits against ZIP bombs) and entity-safe XML reading: Word
+  headings and Excel sheet names become sections, slides become pages, Excel dates become `YYYY-MM-DD`.
+- **Content check:** the first bytes must match the claimed type, otherwise `415 type_mismatch` and nothing is stored.
+- **Reading status on every attachment** (`AttachmentRef.reading`: read / not_read / failed, reason, pages,
+  truncation). Migration `008_attachment_reading.sql`.
+- **Per-project limits:** `attachments.maxChars` (default 20,000), `attachments.pdf.maxPages`, `attachments.pdf.timeoutMs`.
+- **OCR hook** (off by default): `attachments.ocr` sends images to an HTTP service; `location: "local" | "remote"` is
+  required and recorded on each reading.
+- **Knowledge from a file:** `POST …/documents` accepts `attachmentId` (only the uploader's own attachment).
+- New dependency: `unpdf` 3.0.0 (MIT).
+
+#### Client and React
+- `AttachmentRef.reading`, `AttachmentReading`, `ReadingReason` in the protocol.
+- Attachment chips show how each file was read (en/ko); a mismatched file shows a clear refusal.
+- `ChatClient.addDocument({ attachmentId })`.
+
+#### Review
+- Local review section `#files` (project `review-files`) and the e2e "files UI" test; the FAKE upstream has `/ocr`.
+
 ## [2.5.0] — 2026-12-09
 
 ### Knowledge evidence, context budget, citation check and evaluation set

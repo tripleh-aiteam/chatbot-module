@@ -263,6 +263,26 @@ Full semantics: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md). The security-relevant ru
 - **Not recalled:** text already sent to a model provider, server logs, backups and exported copies (see
   DATA_LIFECYCLE §6). Deletion is not a secure erase of disk blocks or the PostgreSQL WAL.
 
+## 5c. Reading files (2.6)
+
+Details: [FILES.md](FILES.md).
+
+- **Content check:** an upload whose first bytes do not match its claimed type is refused (`415 type_mismatch`) and
+  not stored.
+- **PDF:**
+  - PDF.js runs in a worker thread with eval disabled, a heap limit and a deadline.
+  - At most two PDFs are parsed at once.
+  - A hostile PDF can fail its own upload but cannot block the server thread.
+- **Office files:**
+  - The ZIP reader stops at limits on entries and inflated size, which defeats ZIP bombs.
+  - Encrypted archives are refused.
+  - XML entities and DTDs are never expanded.
+- **Nothing in a file is executed,** and file text is never logged.
+- **OCR:**
+  - It sends images to a URL only when the project configures one.
+  - `location` must say whether images leave the machine or network.
+- **Knowledge from a file** uses only the caller's own attachment, and the result is private unless shared.
+
 ## 6. Development keys
 
 `npm run auth:dev-setup` is the only way to create the review pages' keys. Nothing is generated at startup.
@@ -281,7 +301,7 @@ Full semantics: [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md). The security-relevant ru
   5–15 minutes.
 - **Attachments:**
   - attachments are per user and have no sharing model;
-  - there is no antivirus scanning or PDF/Office extraction.
+  - there is no antivirus scanning (PDF and Office files are read since 2.6; see section 5c).
 - **Data management:**
   - there is no encryption at rest beyond PostgreSQL and the disk;
   - export and deletion work per conversation; there is no single "all of my data" request and no administrator

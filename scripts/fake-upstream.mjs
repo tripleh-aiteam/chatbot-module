@@ -140,6 +140,16 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { reset: true }, origin);
     }
     if (url.pathname === "/health") return send(res, 200, { ok: true, kind: "FAKE upstream" }, origin);
+    // FAKE OCR for the #files review: answers every image with the same fictional text. No real recognition.
+    if (url.pathname === "/ocr" && req.method === "POST") {
+      let size = 0;
+      for await (const c of req) {
+        size += c.length;
+        if (size > 5_000_000) throw new Error("too large");
+      }
+      record({ path: "/ocr", status: 200, reason: `${req.headers["content-type"]} ${size} bytes` });
+      return send(res, 200, { text: "FAKE OCR: fictional receipt, total 12 coins" }, origin);
+    }
     send(res, 404, { error: "not found" }, origin);
   } catch (e) {
     send(res, 500, { error: e.message }, origin);

@@ -321,6 +321,72 @@
         "answerTokens": 1024,
         "evidenceTokens": 1500
       }
+    },
+    {
+      "id": "review-files",
+      "name": "Review: reading files",
+      "description": "Fictional users and files built in the browser. Mock model and mock embedder. OCR goes to the FAKE upstream (/ocr), which answers every image with the same fictional text.",
+      "greeting": {
+        "en": "File reading review. Run the checks above, or attach a PDF, Word, Excel or PowerPoint file: each file shows how it was read.",
+        "ko": "파일 읽기 검토. 위의 검사를 실행하거나 PDF, Word, Excel, PowerPoint 파일을 첨부해 보세요. 파일마다 어떻게 읽었는지 표시됩니다."
+      },
+      "suggestions": [
+        "What does the attached file say?"
+      ],
+      "allowedOrigins": [
+        "http://127.0.0.1:4310",
+        "http://localhost:4310"
+      ],
+      "auth": {
+        "kind": "verified",
+        "tenant": "acme",
+        "jwt": {
+          "issuer": "https://dev-idp.invalid/triple-h-review",
+          "audience": "triple-h-chatbot-review",
+          "algorithms": [
+            "ES256"
+          ],
+          "jwksUrl": "env:CHATBOT_DEV_JWKS_URL",
+          "devOnly": true,
+          "maxTokenAgeSeconds": 3600,
+          "jwks": {
+            "cooldownMs": 1000
+          }
+        }
+      },
+      "provider": {
+        "kind": "mock",
+        "delayMs": 60,
+        "faults": true
+      },
+      "rag": {
+        "kind": "builtin",
+        "topK": 3
+      },
+      "attachments": {
+        "enabled": true,
+        "maxChars": 20000,
+        "pdf": {
+          "timeoutMs": 20000,
+          "maxPages": 300
+        },
+        "ocr": {
+          "kind": "http",
+          "url": "env:CHATBOT_REVIEW_UPSTREAM_OCR_URL",
+          "location": "local",
+          "timeoutMs": 5000
+        }
+      },
+      "rateLimitPerMinute": 1000,
+      "allowBrowserIngest": true,
+      "queue": {
+        "maxPending": 10
+      },
+      "context": {
+        "window": 8192,
+        "answerTokens": 1024,
+        "evidenceTokens": 1500
+      }
     }
   ]
 }

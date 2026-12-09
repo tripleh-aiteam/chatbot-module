@@ -1,4 +1,4 @@
-# @triple-h/chatbot — reusable, project-aware chatbot platform (2.5.0)
+# @triple-h/chatbot — reusable, project-aware chatbot platform (2.6.0)
 
 A reusable chat module, built and verified as an **independent product**, so no application builds its own
 chatbot again. Applications such as Digital Twin, Law Agent, LRT/HRT or Meeting Agent are possible future
@@ -143,6 +143,8 @@ await client.stream({ message: "Summarise the memo" }, { onToken: (d) => render(
 - [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md): data inventory, export, deletion, file clean-up, retention, restore without resurrection, and what deletion does not reach.
 - [INTEGRATION.md](INTEGRATION.md): adding a project, providers, adapters to existing backends, React, embed, headless.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): the v2 HTTP + SSE protocol, including the message queue.
+- [docs/RAG.md](docs/RAG.md): knowledge evidence, context budget, citation check and the evaluation set.
+- [docs/FILES.md](docs/FILES.md): reading uploaded files (PDF, Word, Excel, PowerPoint), limits, refusals and the OCR hook.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): boundaries, data flow, storage, decisions.
 - [docs/SECURITY.md](docs/SECURITY.md): identity, document permissions, revocation, the upstream delegation contract, and what is not protected yet.
 - [MIGRATION.md](MIGRATION.md): 2.2 → 2.3 (migration 005, retention activation), 2.1 → 2.2 (message queue: migration 003, restart behaviour, recovery commands), 2.0 → 2.1 and 1.x → 2.0.

@@ -170,15 +170,16 @@ describe("example adapter configuration", () => {
   it("the review projects file is verified, devOnly, and resolves env: upstream URLs (or refuses to load)", async () => {
     const { fileURLToPath } = await import("node:url");
     const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../projects.review.json");
-    const keys = ["CHATBOT_REVIEW_UPSTREAM_SEARCH_URL", "CHATBOT_REVIEW_UPSTREAM_ACCESS_URL"] as const;
+    const keys = ["CHATBOT_REVIEW_UPSTREAM_SEARCH_URL", "CHATBOT_REVIEW_UPSTREAM_ACCESS_URL", "CHATBOT_REVIEW_UPSTREAM_OCR_URL"] as const;
     const saved = keys.map((k) => process.env[k]);
     try {
       for (const k of keys) delete process.env[k];
       expect(() => ProjectRegistry.fromFile(file)).toThrow(/CHATBOT_REVIEW_UPSTREAM_SEARCH_URL is not set/);
       process.env.CHATBOT_REVIEW_UPSTREAM_SEARCH_URL = "http://127.0.0.1:1/search";
       process.env.CHATBOT_REVIEW_UPSTREAM_ACCESS_URL = "http://127.0.0.1:1/access";
+      process.env.CHATBOT_REVIEW_UPSTREAM_OCR_URL = "http://127.0.0.1:1/ocr";
       const registry = ProjectRegistry.fromFile(file);
-      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter", "review-lifecycle", "review-messages", "review-rag"]);
+      expect(registry.ids()).toEqual(["review", "review-queue", "review-adapter", "review-lifecycle", "review-messages", "review-rag", "review-files"]);
       expect(registry.get("review-lifecycle")!.devLifecycleControls).toBe(true); // development-only, refused in production
       const mock = registry.get("review-queue")!.provider;
       expect(mock.kind === "mock" && mock.faults).toBe(true); // development-only fault injection, refused in production
@@ -188,6 +189,7 @@ describe("example adapter configuration", () => {
       }
       const rag = registry.get("review-adapter")!.rag;
       expect(rag.kind === "http" && [rag.url, rag.accessCheckUrl]).toEqual(["http://127.0.0.1:1/search", "http://127.0.0.1:1/access"]);
+      expect(registry.get("review-files")!.attachments?.ocr).toMatchObject({ url: "http://127.0.0.1:1/ocr", location: "local" });
     } finally {
       keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
     }

@@ -1,3 +1,13 @@
+/** What the chip needs to describe how a file was read (AttachmentReading). */
+export interface FileReadingText {
+  status: "read" | "not_read" | "failed";
+  reason?: string;
+  format?: string;
+  pages?: number;
+  pagesRead?: number;
+  truncated?: boolean;
+}
+
 /** English and Korean text for the chat components. Hosts choose with the `language` prop. */
 export const TEXT = {
   en: {
@@ -67,6 +77,26 @@ export const TEXT = {
       `This answer refers to ${nums.map((n) => `[${n}]`).join(", ")}, but no such source was given with it. Treat that part as unverified.`,
     page: "page",
     effective: "effective",
+    fileReading: (r: FileReadingText): string => {
+      const of = r.format === "pptx" ? "slides" : "pages";
+      if (r.status === "read") {
+        if (r.truncated) return r.pagesRead && r.pages ? `first ${r.pagesRead} of ${r.pages} ${of} used` : "only the first part is used";
+        return r.pages ? `${r.pages} ${of} read` : "read";
+      }
+      const why: Record<string, string> = {
+        no_text: "no text found (scanned or empty?)",
+        ocr_not_configured: "image not read: no text recognition is set up",
+        unsupported_type: "stored, not read (type not supported)",
+        unsupported_format: "not read: this file variant is not supported",
+        encrypted: "not read: password-protected",
+        corrupt: "not read: the file is damaged",
+        too_large: "not read: too large to read",
+        timeout: "not read: reading took too long",
+        ocr_failed: "not read: text recognition failed",
+      };
+      return why[r.reason ?? ""] ?? "not read";
+    },
+    typeMismatch: "This file does not match its type and was not uploaded.",
     editMessage: "Edit",
     editHint: "Sending creates a new branch of this conversation. The original stays unchanged.",
     sendAsBranch: "Send as new branch",
@@ -170,6 +200,26 @@ export const TEXT = {
     citationUnknown: (nums: number[]) => `이 답변은 ${nums.map((n) => `[${n}]`).join(", ")}을(를) 인용하지만 그런 출처는 함께 제공되지 않았습니다. 그 부분은 확인되지 않은 내용으로 보세요.`,
     page: "쪽",
     effective: "시행",
+    fileReading: (r: FileReadingText): string => {
+      const unit = r.format === "pptx" ? "슬라이드" : "쪽";
+      if (r.status === "read") {
+        if (r.truncated) return r.pagesRead && r.pages ? `${r.pages}${unit} 중 앞 ${r.pagesRead}${unit}만 사용` : "앞부분만 사용";
+        return r.pages ? `${r.pages}${unit} 읽음` : "읽음";
+      }
+      const why: Record<string, string> = {
+        no_text: "텍스트 없음(스캔본이거나 빈 파일?)",
+        ocr_not_configured: "이미지를 읽지 않음: 문자 인식이 설정되지 않음",
+        unsupported_type: "저장만 됨(읽을 수 없는 형식)",
+        unsupported_format: "읽지 못함: 지원하지 않는 파일 형식 변형",
+        encrypted: "읽지 못함: 암호로 보호됨",
+        corrupt: "읽지 못함: 손상된 파일",
+        too_large: "읽지 못함: 너무 커서 읽을 수 없음",
+        timeout: "읽지 못함: 읽는 데 너무 오래 걸림",
+        ocr_failed: "읽지 못함: 문자 인식 실패",
+      };
+      return why[r.reason ?? ""] ?? "읽지 못함";
+    },
+    typeMismatch: "파일 내용이 형식과 맞지 않아 업로드하지 않았습니다.",
     editMessage: "수정",
     editHint: "보내면 이 대화의 새 분기가 만들어집니다. 원래 대화는 바뀌지 않습니다.",
     sendAsBranch: "새 분기로 보내기",

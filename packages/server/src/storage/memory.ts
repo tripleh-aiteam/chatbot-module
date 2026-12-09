@@ -371,7 +371,7 @@ export function publicMessage(m: StoredMessage): Message {
 }
 
 export function publicAttachment(a: StoredAttachment) {
-  return { id: a.id, name: a.name, contentType: a.contentType, sizeBytes: a.sizeBytes, textExtracted: a.textExtracted };
+  return { id: a.id, name: a.name, contentType: a.contentType, sizeBytes: a.sizeBytes, textExtracted: a.textExtracted, ...(a.reading ? { reading: a.reading } : {}) };
 }
 
 function dot(a: number[], b: number[]): number {

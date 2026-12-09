@@ -1,11 +1,42 @@
 # Migration guide
 
+- [2.5 -> 2.6: reading files](#25---26-reading-files)
 - [2.4 -> 2.5: knowledge evidence, budget and citations](#24---25-knowledge-evidence-budget-and-citations)
 - [2.3 -> 2.4: Markdown, branches, conversation list, layouts](#23---24-markdown-branches-conversation-list-layouts)
 - [2.2 -> 2.3: conversation export, deletion and retention](#22---23-conversation-export-deletion-and-retention)
 - [2.1 -> 2.2: server-side message queue](#21---22-server-side-message-queue)
 - [2.0 -> 2.1: verified identity and document permissions](#20---21-verified-identity-and-document-permissions)
 - [1.x -> 2.0](#migrating-from-1x-to-20)
+
+## 2.5 -> 2.6: reading files
+
+Semantics: [docs/FILES.md](docs/FILES.md).
+
+### Upgrade steps (PostgreSQL)
+
+1. **Stop the API.**
+2. **Install** the new server package (it adds the `unpdf` dependency).
+3. **Migrate:** `DATABASE_URL=… npm run db:migrate` (or `chatbot-server migrate`). Migration
+   `008_attachment_reading.sql` adds one empty column, `attachments.reading`.
+4. **Start the API.**
+5. **Update the clients** to `@triple-h/chatbot` 2.6.0 to see reading status on attachment chips. Older clients ignore
+   the new field.
+
+### Behaviour changes callers can see
+
+- **More types are accepted by default:**
+  - `allowedTypes` now defaults to adding DOCX, XLSX and PPTX.
+  - A project that lists `allowedTypes` itself is unchanged.
+- **PDFs and Office files are now read** and given to the model (up to `attachments.maxChars`, default 20,000
+  characters as before). Before 2.6 they were stored but not read.
+- **Uploads whose bytes do not match their type are refused:** `415 type_mismatch`, and nothing is stored. Before 2.6
+  they were stored.
+- **Images are still not read** unless the project configures `attachments.ocr`. Each image is then marked
+  `not_read` / `ocr_not_configured`.
+- **New fields and options:**
+  - `AttachmentRef.reading` appears on new uploads.
+  - `POST …/documents` accepts `attachmentId`.
+  - New errors: `404 attachment_not_found`, `422 attachment_not_readable`.
 
 ## 2.4 -> 2.5: knowledge evidence, budget and citations
 

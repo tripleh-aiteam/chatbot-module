@@ -9,7 +9,7 @@
  * are no longer readable are replaced in model input (history.ts), and a failed permission-aware search fails the turn
  * instead of falling back to anything broader.
  */
-import { checkCitations, detectLanguage, sanitizeAction, type ChatAction, type ChatRequest, type Citation, type CitationCheck, type Language, type StreamEvent } from "@triple-h/chatbot/protocol";
+import { checkCitations, detectLanguage, sanitizeAction, type AttachmentRef, type ChatAction, type ChatRequest, type Citation, type CitationCheck, type Language, type StreamEvent } from "@triple-h/chatbot/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { readerOf } from "./auth/permissions.js";
 import type { Principal } from "./auth/types.js";
@@ -241,7 +241,7 @@ export class ChatService {
     const query = project.retrieval?.followUpQuery === false ? turn.message : retrievalQuery(turn.message, previous);
     const found = searched ? await this.retrieve(project, principal, query, signal) : [];
     const { history, dependsOn } = await this.modelHistory(project, principal, turn.earlier, signal);
-    const readable = turn.attachments.filter((a) => a.extractedText).map((a) => ({ name: a.name, text: a.extractedText! }));
+    const readable = turn.attachments.filter((a) => a.extractedText).map((a) => ({ name: attachmentLabel(a), text: withPageMarks(a.extractedText!) }));
     const unreadableAttachments = turn.attachments.filter((a) => !a.extractedText).map((a) => a.name);
     const system = systemText(project, "English", [], searched);
     let plan;
@@ -382,6 +382,25 @@ export function evidenceBlock(e: Evidence): string {
 
 function systemText(project: ProjectConfig, language: string, blocks: string[], searched: boolean): string {
   return [(project.systemPrompt ?? DEFAULT_SYSTEM).replaceAll("{project}", project.name), RULES.replace("{language}", language), ...blocks, ...(searched && !blocks.some((b) => b.startsWith("CONTEXT:")) ? [NOTHING_FOUND] : [])].join("\n\n");
+}
+
+/** "name (PDF, 12 pages; only the first part was read)": tells the model what it is looking at. */
+export function attachmentLabel(a: { name: string; reading?: AttachmentRef["reading"] }): string {
+  const r = a.reading;
+  if (!r) return a.name;
+  const parts: string[] = [];
+  if (r.pages) parts.push(`${r.pages} ${r.format === "pptx" ? "slides" : "pages"}`);
+  if (r.truncated) parts.push(r.pagesRead ? `only the first ${r.pagesRead} were read` : "only the first part was read");
+  return parts.length ? `${a.name} (${parts.join("; ")})` : a.name;
+}
+
+/** Form feeds between pages become "[page n]" lines the model can quote; text without pages is unchanged. */
+export function withPageMarks(text: string): string {
+  if (!text.includes("\f")) return text;
+  return text
+    .split("\f")
+    .map((p, i) => `[page ${i + 1}]\n${p.trim()}`)
+    .join("\n\n");
 }
 
 export function buildPrompt(

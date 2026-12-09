@@ -55,10 +55,10 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Text, Markdown, CSV, JSON, HTML | Verified [mock/adapter] | `extractText` |
-| PDF, DOCX, spreadsheets | Missing | Stored, not read |
-| Image OCR | Missing | — |
-| Page/section metadata, processing states, truncation warnings | Missing | Silent cut at 20,000 characters |
-| MIME/content validation, limits | Partial | Declared type allowlist and size limit; content not sniffed |
+| PDF, DOCX, spreadsheets | Verified [mock/adapter] (2.6.0) | Stored, not read before 2.6 |
+| Image OCR | Partial (2.6.0) | Hook only, tested with a fake local service |
+| Page/section metadata, processing states, truncation warnings | Verified [mock/adapter] (2.6.0) | Silent cut at 20,000 characters before 2.6 |
+| MIME/content validation, limits | Verified [mock/adapter] (2.6.0) | Content not sniffed before 2.6 |
 | Temporary vs persistent sources | Partial | Attachments vs documents exist; no expiry for attachments' extracted text beyond 2.3 retention |
 
 ### D. Providers
@@ -135,7 +135,8 @@ Test kinds are never merged: [mock/adapter], [real local model], [real cloud], [
 |---|---|---|---|
 | A: chat UI | done | 2.4.0 | see `git log --oneline` on this branch ("Stage A") |
 | B: RAG evidence and evaluation | done | 2.5.0 | see `git log --oneline` ("Stage B") |
-| C: files | next | — | — |
+| C: files | done | 2.6.0 | see `git log --oneline` ("Stage C") |
+| D: providers | next | — | — |
 
 ### Stage A results (9 Dec 2026)
 
@@ -197,3 +198,25 @@ Findings worth knowing when resuming:
   how to align them.
 - The held-out set had been run once before the stop-word change; the change came from a dev-set miss (recorded in
   RAG.md §6).
+
+### Stage C results (9 Dec 2026)
+
+Delivered (details in [FILES.md](FILES.md)):
+- PDF (unpdf in a worker: deadline, heap limit, page limit), DOCX, XLSX and PPTX readers with page and section
+  locations.
+- Content check (`415 type_mismatch`), reading status on every attachment (migration 008), truncation shown to people
+  and the model.
+- OCR hook, off by default, with a required `location: "local" | "remote"`.
+- Knowledge from an uploaded file (`attachmentId`).
+- Review section `#files` and an e2e test in Chrome.
+
+Findings worth knowing when resuming:
+- jsdom's `FormData` is not sent by Node's `fetch`, so uploads cannot be tested in `ChatPanel.test.tsx`. The upload
+  UI is covered by the Playwright test "files UI" instead.
+- unpdf's serverless build parses on the calling thread, hence the worker.
+- `ChatPanel.test.tsx` sometimes failed at file level: its `afterAll` timed out because `app.close()` waited for a
+  stream still open from the last test. Every test in the file had passed. The hook now closes open connections first.
+- Do not edit files under `packages/server/src` while `npm run verify` runs: the e2e stack runs the API under
+  `tsx watch`, which restarts it on a change and breaks the test that is running.
+- Files made by python-docx, openpyxl and Chrome's PDF printer were read correctly, Korean included. A formula without
+  a saved result reads as empty.

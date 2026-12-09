@@ -67,6 +67,8 @@ beforeAll(async () => {
   base = await app.listen({ port: 0, host: "127.0.0.1" });
 });
 afterAll(async () => {
+  // a stream from the last test can still be open; without this, close() waits for it and the hook times out
+  app.server.closeAllConnections();
   await app.close();
 });
 afterEach(async () => {
